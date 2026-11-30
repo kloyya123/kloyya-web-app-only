@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { TASK_STATUSES } from '@kloyya/core';
 import { kasRoute } from '@server/http/handler';
+import { assertPermission } from '@server/auth/permission';
 import { ok } from '@server/http/envelope';
 import { errors } from '@server/http/errors';
 import { deleteTask, getTask, updateTaskStatus } from '@server/tasks/service';
@@ -24,6 +25,7 @@ export const GET = kasRoute('verified', async (_req, ctx) => {
 });
 
 export const PATCH = kasRoute('verified', async (req, ctx) => {
+  await assertPermission(ctx.db, ctx.identity.id, 'task:manage');
   const id = idParam.parse(ctx.params['id']);
   const { status } = updateBody.parse(await req.json());
   const start = await resolveStartContext(ctx.db, ctx.identity.id);
@@ -35,6 +37,7 @@ export const PATCH = kasRoute('verified', async (req, ctx) => {
 });
 
 export const DELETE = kasRoute('verified', async (_req, ctx) => {
+  await assertPermission(ctx.db, ctx.identity.id, 'task:manage');
   const id = idParam.parse(ctx.params['id']);
   const start = await resolveStartContext(ctx.db, ctx.identity.id);
   if (!start) throw errors.notFound('User profile');
