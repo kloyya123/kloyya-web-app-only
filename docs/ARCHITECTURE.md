@@ -87,7 +87,7 @@ The AI provider adapter supports OpenAI and Anthropic configurations. Missing pr
 
 Uploaded documents are stored in a private Supabase Storage bucket. The application extracts text and makes it available to the Ask retrieval path. Upload limits and the direct-to-Storage path are documented in [DEPLOY.md](../DEPLOY.md).
 
-## 7. Mock and real services
+## 8. Mock and real services
 
 `NEXT_PUBLIC_USE_REAL_API=true` switches only services with HTTP implementations to the real backend. The service registry currently leaves several areas on mock implementations.
 
