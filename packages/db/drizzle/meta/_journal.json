@@ -218,6 +218,13 @@
       "when": 1786543593871,
       "tag": "0030_striped_korath",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796040000000,
+      "tag": "0031_add_composio_connected_account_id",
+      "breakpoints": true
     }
   ]
 }
