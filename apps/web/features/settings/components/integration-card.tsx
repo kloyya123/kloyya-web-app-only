@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Button, toast } from '@/components/ui';
-import { ExternalLink, Loader2 } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 
 interface IntegrationCardProps {
   appName: string;
@@ -26,8 +26,8 @@ export function IntegrationCard({ appName, displayName, description, icon }: Int
         let errorData: Record<string, unknown> = {};
         try {
           errorData = await response.json();
-        } catch (e) {
-          // Ignorer si la réponse n'est pas du JSON valide
+        } catch {
+          // Ignore non-JSON error responses
         }
         
         const errorMsg = 
