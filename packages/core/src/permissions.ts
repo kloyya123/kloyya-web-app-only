@@ -87,7 +87,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   executive: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect', 'task:manage', 'audit:read'],
   manager: [...MEMBER_BASELINE, 'member:invite', 'workspace:create', 'integration:connect', 'task:manage'],
   team_lead: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect', 'task:manage'],
-  employee: [...MEMBER_BASELINE, 'integration:connect', 'task:manage'],
+  employee: [...MEMBER_BASELINE, 'integration:connect'],
   contractor: ['workspace:read', 'member:read'],
   guest: ['workspace:read'],
   auditor: OVERSIGHT,
