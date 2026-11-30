@@ -1,7 +1,31 @@
 import { eq, and } from 'drizzle-orm';
 import { db } from '@kloyya/db';
-import { graphNodes, graphEdges } from '@kloyya/db/schema';
-import type { UnifiedEvent } from '@kloyya/core';
+import { graphNodes, graphEdges, graphNodeTypeEnum, graphEdgeTypeEnum } from '@kloyya/db/schema';
+import type { UnifiedEvent, UnifiedEventType } from '@kloyya/core';
+
+type GraphNodeType = (typeof graphNodeTypeEnum.enumValues)[number];
+type GraphEdgeType = (typeof graphEdgeTypeEnum.enumValues)[number];
+
+function toGraphNodeType(type: UnifiedEventType): GraphNodeType {
+  switch (type) {
+    case 'document':
+    case 'meeting':
+    case 'task':
+    case 'decision':
+      return type;
+    case 'message':
+    case 'mention':
+    case 'reaction':
+    case 'status_change':
+      return 'conversation';
+    case 'relationship':
+      return 'person';
+    case 'attachment':
+      return 'document';
+    case 'integration_event':
+      return 'tool';
+  }
+}
 
 /**
  * Graph Builder — Transforms a UnifiedEvent into Graph Nodes and Edges.
@@ -31,7 +55,7 @@ export async function ingestEventToGraph(event: UnifiedEvent): Promise<void> {
     workspaceId: event.workspaceId,
     externalId: event.externalId,
     externalProvider: event.provider,
-    type: event.type,
+    type: toGraphNodeType(event.type),
     name: event.context.channelName || event.context.projectName || `${event.type} ${event.externalId}`,
     content: event.content.text,
     metadata: {
@@ -62,7 +86,7 @@ export async function ingestEventToGraph(event: UnifiedEvent): Promise<void> {
       workspaceId: event.workspaceId,
       externalId: ref.externalId || ref.name,
       externalProvider: ref.type === 'url' ? 'web' : event.provider,
-      type: ref.type,
+      type: ref.type === 'url' ? 'document' : ref.type === 'other' ? 'knowledge' : ref.type,
       name: ref.name,
       content: ref.context,
       metadata: { url: ref.url, ...(ref.metadata || {}) },
@@ -94,7 +118,7 @@ export async function ingestEventToGraph(event: UnifiedEvent): Promise<void> {
       metadata: participant.actor.metadata || {},
     });
 
-    const edgeType = participant.role === 'mention' ? 'MENTIONS' : 'PARTICIPATES_IN';
+    const edgeType: GraphEdgeType = participant.role === 'mention' ? 'MENTIONS' : 'PARTICIPATES_IN';
     
     await upsertEdge({
       organizationId: event.organizationId,
@@ -118,7 +142,7 @@ async function upsertNode(input: {
   workspaceId: string;
   externalId: string;
   externalProvider: string;
-  type: string;
+  type: GraphNodeType;
   name: string;
   content?: string | undefined;
   metadata: Record<string, unknown>;
@@ -158,7 +182,7 @@ async function upsertNode(input: {
       workspaceId: input.workspaceId,
       externalId: input.externalId,
       externalProvider: input.externalProvider,
-      type: input.type as any,
+      type: input.type,
       name: input.name,
       content: input.content,
       metadata: input.metadata,
@@ -182,7 +206,7 @@ async function upsertEdge(input: {
   workspaceId: string;
   sourceId: string;
   targetId: string;
-  type: string;
+  type: GraphEdgeType;
   metadata: Record<string, unknown>;
   sourceProvider?: string;
   sourceEventId?: string;
@@ -194,7 +218,7 @@ async function upsertEdge(input: {
       workspaceId: input.workspaceId,
       sourceId: input.sourceId,
       targetId: input.targetId,
-      type: input.type as any,
+      type: input.type,
       metadata: input.metadata,
       sourceProvider: input.sourceProvider,
       sourceEventId: input.sourceEventId,
