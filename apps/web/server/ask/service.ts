@@ -65,12 +65,12 @@ function isExternalQuestion(question: string): boolean {
  * must not be the only source used by Ask.
  */
 export async function ask(
-  dbInstance: any,
-  start: any,
+  dbInstance: AppDb,
+  start: StartContext,
   question: string,
   provider: AiProvider | null,
-  _context: any,
-  _webSearch: any,
+  _context: unknown,
+  _webSearch: unknown,
 ) {
   if (!provider) {
     return { ok: false as const, reason: 'not_configured' as const };
@@ -100,7 +100,7 @@ export async function ask(
     const terms = questionTerms(question);
 
     const tenantConditions = [
-      eq(syncRecords.workspaceId, start.activeWorkspaceId),
+      eq(syncRecords.workspaceId, start.workspaceId),
       eq(syncRecords.organizationId, start.organizationId),
       gte(syncRecords.fetchedAt, today),
     ];
@@ -173,7 +173,7 @@ export async function ask(
       .from(memories)
       .where(
         and(
-          eq(memories.workspaceId, start.activeWorkspaceId),
+          eq(memories.workspaceId, start.workspaceId),
           eq(memories.organizationId, start.organizationId),
           gte(memories.createdAt, today),
         ),
@@ -191,7 +191,7 @@ export async function ask(
       .from(graphNodes)
       .where(
         and(
-          eq(graphNodes.workspaceId, start.activeWorkspaceId),
+          eq(graphNodes.workspaceId, start.workspaceId),
           eq(graphNodes.organizationId, start.organizationId),
           gte(graphNodes.lastSeenAt, today),
         ),
@@ -205,10 +205,10 @@ export async function ask(
           `[CONNECTED:${item.source}/${item.type}] ${item.content}`,
       ),
       ...internalMemories.map(
-        (item: any) => `[MEMORY:${item.source}] ${item.content}`,
+        (item) => `[MEMORY:${item.source}] ${item.content}`,
       ),
       ...internalGraph.map(
-        (item: any) => `[GRAPH:${item.source}] ${item.content}`,
+        (item) => `[GRAPH:${item.source}] ${item.content}`,
       ),
     ].join('\n');
 
@@ -284,7 +284,7 @@ FORMAT:
         decision: typeof parsed.decision === 'string' ? parsed.decision : 'INVESTIGUER',
         confidence,
         reasoning,
-        citations: evidence.map((item: any) => ({
+        citations: evidence.map((item) => ({
           label: typeof item?.claim === 'string' ? item.claim : 'Preuve interne',
           source: typeof item?.source === 'string' ? item.source : 'connected',
           freshness: new Date().toISOString(),
