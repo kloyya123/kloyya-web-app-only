@@ -210,15 +210,20 @@ function nvidiaProvider(apiKey: string, model: string): AiProvider {
         },
         body: JSON.stringify({
           model,
-          max_tokens: (params.maxTokens ?? DEFAULT_MAX_TOKENS) + 400,
+          max_tokens: (params.maxTokens ?? DEFAULT_MAX_TOKENS) + 1500,
           messages: [{ role: 'system', content: params.system }, ...params.messages],
         }),
       }, 'NVIDIA');
 
       if (!response.ok) throw new AiError(`NVIDIA request failed (HTTP ${response.status}).`);
-      const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-      const text = body.choices?.[0]?.message?.content;
-      if (typeof text !== 'string') throw new AiError('NVIDIA returned no message.');
+      const body = (await response.json()) as {
+        choices?: { message?: { content?: string | null; reasoning_content?: string } }[];
+      };
+      const message = body.choices?.[0]?.message;
+      const text = typeof message?.content === 'string' && message.content.length > 0
+        ? message.content
+        : message?.reasoning_content;
+      if (typeof text !== 'string' || text.length === 0) throw new AiError('NVIDIA returned no message.');
       return { text };
     },
   };
