@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
 import { connections } from '@kloyya/db/schema';
 import { withTenantScope } from '@kloyya/db/scope';
 import { createTestDb, createTestIdentity, startContextFor } from '../test/harness';
@@ -9,13 +10,18 @@ import { getStaticAccessToken, getValidAccessToken } from './tokens';
 
 describe('paused integrations', () => {
   let db: Awaited<ReturnType<typeof createTestDb>>['db'];
+  let client: PGlite;
   let ctx: StartContext;
   const crypto = createTokenCrypto(Buffer.alloc(32, 7).toString('base64'));
 
   beforeEach(async () => {
-    ({ db } = await createTestDb());
+    ({ db, client } = await createTestDb());
     const identity = await createTestIdentity(db, { email: 'paused-connector@kloyya.test' });
     ctx = await startContextFor(db, identity);
+  });
+
+  afterEach(async () => {
+    await client.close();
   });
 
   async function insertPausedConnection(integrationId: string): Promise<void> {
