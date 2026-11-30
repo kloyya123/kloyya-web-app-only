@@ -9,7 +9,7 @@ describe('task:manage permission', () => {
     },
   );
 
-  it.each<Role>(['contractor', 'guest', 'auditor', 'support', 'ai_service', 'automation_service'])(
+  it.each<Role>(['employee', 'contractor', 'guest', 'auditor', 'support', 'ai_service', 'automation_service'])(
     '%s cannot manage tasks',
     (role) => {
       expect(can(role, 'task:manage')).toBe(false);
