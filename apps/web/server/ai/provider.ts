@@ -216,14 +216,11 @@ function nvidiaProvider(apiKey: string, model: string): AiProvider {
       }, 'NVIDIA');
 
       if (!response.ok) throw new AiError(`NVIDIA request failed (HTTP ${response.status}).`);
-      const body = (await response.json()) as {
-        choices?: { message?: { content?: string | null; reasoning_content?: string } }[];
-      };
-      const message = body.choices?.[0]?.message;
-      const text = typeof message?.content === 'string' && message.content.length > 0
-        ? message.content
-        : message?.reasoning_content;
-      if (typeof text !== 'string' || text.length === 0) throw new AiError('NVIDIA returned no message.');
+      const body = (await response.json()) as { choices?: { message?: { content?: string | null } }[] };
+      const text = body.choices?.[0]?.message?.content;
+      // Never expose reasoning_content as a user-facing answer. If the model
+      // exhausted its output budget before a final answer, fail closed.
+      if (typeof text !== 'string' || text.length === 0) throw new AiError('NVIDIA returned no final answer.');
       return { text };
     },
   };
