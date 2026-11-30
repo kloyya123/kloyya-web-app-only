@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { can, type Role } from '@kloyya/core/permissions';
+import { can } from '@kloyya/core/permissions';
+import type { Role } from '@kloyya/core/domain';
 
 describe('task:manage permission', () => {
   it.each<Role>(['owner', 'administrator', 'executive', 'manager', 'team_lead'])(
