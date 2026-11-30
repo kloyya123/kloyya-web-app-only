@@ -192,7 +192,7 @@ function perplexityAgentProvider(apiKey: string, model: string): AiProvider {
 
       const text = extractPerplexityText(await response.json());
       if (!text) throw new AiError('Perplexity Agent returned no text.');
-      return { text };
+      return { text: stripFootnoteMarkers(text) };
     },
   };
 }
