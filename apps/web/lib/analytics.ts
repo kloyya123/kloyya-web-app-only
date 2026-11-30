@@ -1,43 +1,38 @@
 import posthog from 'posthog-js';
 
-/**
- * Product analytics, behind one seam.
- *
- * Nothing in the app imports posthog-js directly — features call `trackEvent`,
- * and this module decides whether anything actually happens. The whole thing is a
- * no-op unless a PROJECT key (`phc_…`) is present in `NEXT_PUBLIC_POSTHOG_KEY`, so
- * local dev and tests never phone home, and a missing key degrades to silence
- * rather than a crash.
- *
- * Note the key kinds: only a `phc_` project key belongs in a NEXT_PUBLIC_* var —
- * it is meant to reach the browser. A `phx_` personal key is a secret and must
- * never be exposed here; it lives server-side for the management API only.
- */
-const KEY = process.env['NEXT_PUBLIC_POSTHOG_KEY'];
-const HOST = process.env['NEXT_PUBLIC_POSTHOG_HOST'] ?? 'https://us.i.posthog.com';
 
-/** True once init has run against a real key. Guards every call below. */
+const KEY = process.env['NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN'];
+const HOST = process.env['NEXT_PUBLIC_POSTHOG_HOST'];
+
+
 let ready = false;
 
-/** True when a project key is configured — analytics can run at all. */
 export function analyticsEnabled(): boolean {
-  return typeof window !== 'undefined' && typeof KEY === 'string' && KEY.length > 0;
+  return typeof window !== 'undefined' && typeof KEY === 'string' && KEY.length > 0 && typeof HOST === 'string' && HOST.length > 0;
 }
 
-/** Start PostHog once, on the client. Safe to call repeatedly. */
+
 export function initAnalytics(): void {
-  if (ready || !analyticsEnabled()) return;
+  if (ready) return;
+  
+  if (!analyticsEnabled()) {
+    // ✅ CORRECTION : Ne pas crasher l'app en développement si la clé est absente.
+    // On affiche un avertissement et on laisse l'app fonctionner en mode "no-op".
+    if (process.env.NODE_ENV !== 'production') {
+      console.warn(
+        '[Analytics] PostHog token missing. Running in no-op mode. Add NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN to .env.local to enable.'
+      );
+    }
+    return;
+  }
+
   posthog.init(KEY as string, {
-    api_host: HOST,
-    // We send page views ourselves on route change (App Router gives no full
-    // navigations), so the automatic pageview capture would double-count.
+    api_host: HOST as string,
+   
     capture_pageview: false,
-    // No cross-site tracking; this is first-party product analytics only.
+   
     persistence: 'localStorage+cookie',
-    // Error monitoring: PostHog already captures uncaught browser exceptions
-    // (with a stack trace and the session that hit them) once a project key is
-    // configured — a dedicated Sentry project is a later, separate decision,
-    // not a gap to fill before launch.
+
     capture_exceptions: true,
   });
   ready = true;

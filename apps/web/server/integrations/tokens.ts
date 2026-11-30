@@ -6,6 +6,7 @@ import type { TokenCrypto } from '../crypto/tokens';
 import { refreshGoogleToken } from './google';
 import { AuthRevokedError, type RefreshFn } from './oauth';
 import type { StartContext } from './connect';
+import { getComposioProxyFetch } from './composio-proxy';
 
 /**
  * Keeping a connection alive.
@@ -20,10 +21,6 @@ import type { StartContext } from './connect';
  */
 const EXPIRY_SKEW_MS = 60 * 1000;
 
-export type AccessTokenResult =
-  | { ok: true; accessToken: string }
-  | { ok: false; reason: 'not_connected' | 'revoked' | 'refresh_failed' };
-
 export interface RefreshDeps {
   clientId: string;
   clientSecret: string;
@@ -37,6 +34,10 @@ export interface RefreshDeps {
    */
   refresh?: RefreshFn;
 }
+
+export type AccessTokenResult =
+  | { ok: true; accessToken: string; fetchImpl?: typeof fetch }
+  | { ok: false; reason: 'not_connected' | 'revoked' | 'refresh_failed' };
 
 /**
  * The access token to call Google with, refreshing it if needed.
@@ -62,6 +63,7 @@ export async function getValidAccessToken(
         accessTokenEnc: connections.accessTokenEnc,
         refreshTokenEnc: connections.refreshTokenEnc,
         accessTokenExpiresAt: connections.accessTokenExpiresAt,
+        composioConnectedAccountId: connections.composioConnectedAccountId,
       })
       .from(connections)
       .where(
@@ -74,7 +76,20 @@ export async function getValidAccessToken(
   );
 
   const row = rows[0];
-  if (!row?.accessTokenEnc || !row.refreshTokenEnc) return { ok: false, reason: 'not_connected' };
+  if (!row) return { ok: false, reason: 'not_connected' };
+
+  // Composio-managed: Composio holds and refreshes the real provider token.
+  // Kloyya only needs the connected_account id to route calls through its
+  // proxy — there is nothing local to decrypt or refresh.
+  if (row.composioConnectedAccountId) {
+    return {
+      ok: true,
+      accessToken: '__composio_managed__',
+      fetchImpl: getComposioProxyFetch(row.composioConnectedAccountId),
+    };
+  }
+
+  if (!row.accessTokenEnc || !row.refreshTokenEnc) return { ok: false, reason: 'not_connected' };
 
   const expiresAt = row.accessTokenExpiresAt?.getTime() ?? 0;
   const stillFresh = expiresAt - EXPIRY_SKEW_MS > now();
@@ -143,10 +158,16 @@ export async function getStaticAccessToken(
   crypto: TokenCrypto,
   ctx: StartContext,
   integrationId: string,
-): Promise<{ ok: true; accessToken: string } | { ok: false; reason: 'not_connected' }> {
+): Promise<
+  | { ok: true; accessToken: string; fetchImpl?: typeof fetch }
+  | { ok: false; reason: 'not_connected' }
+> {
   const rows = await withTenantScope(db, ctx.organizationId, async (tx) =>
     tx
-      .select({ accessTokenEnc: connections.accessTokenEnc })
+      .select({
+        accessTokenEnc: connections.accessTokenEnc,
+        composioConnectedAccountId: connections.composioConnectedAccountId,
+      })
       .from(connections)
       .where(
         and(
@@ -158,7 +179,17 @@ export async function getStaticAccessToken(
   );
 
   const row = rows[0];
-  if (!row?.accessTokenEnc) return { ok: false, reason: 'not_connected' };
+  if (!row) return { ok: false, reason: 'not_connected' };
+
+  if (row.composioConnectedAccountId) {
+    return {
+      ok: true,
+      accessToken: '__composio_managed__',
+      fetchImpl: getComposioProxyFetch(row.composioConnectedAccountId),
+    };
+  }
+
+  if (!row.accessTokenEnc) return { ok: false, reason: 'not_connected' };
   return { ok: true, accessToken: crypto.decrypt(row.accessTokenEnc) };
 }
 

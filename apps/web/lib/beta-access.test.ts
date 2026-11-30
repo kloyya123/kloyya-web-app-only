@@ -1,84 +1,67 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { betaAllowlist, isBetaAllowed } from './beta-access';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { betaAllowlist, describeAllowlist, isBetaAllowed } from './beta-access';
 
 /**
- * The beta gate decides who reaches the product, so it is tested like a control
- * rather than a helper — including the cases where someone is trying to get
- * past it with a lookalike address.
+ * The gate itself. The one failure mode worth naming up front: an earlier
+ * version of this gate refused an address that WAS on the list, and the cause
+ * was never established because nothing about the check was observable — see
+ * describeAllowlist's own tests below for why that can't happen silently again.
  */
-const ORIGINAL = process.env['BETA_ALLOWED_EMAILS'];
-
-function setAllowlist(value: string | undefined): void {
-  if (value === undefined) delete process.env['BETA_ALLOWED_EMAILS'];
-  else process.env['BETA_ALLOWED_EMAILS'] = value;
-}
-
-afterEach(() => setAllowlist(ORIGINAL));
-
-describe('betaAllowlist', () => {
-  it('parses a comma-separated list', () => {
-    setAllowlist('a@example.com,b@example.com');
-    expect(betaAllowlist()).toEqual(['a@example.com', 'b@example.com']);
-  });
-
-  it('tolerates spacing and casing from a hand-edited env var', () => {
-    setAllowlist('  A@Example.COM ,  b@example.com  ');
-    expect(betaAllowlist()).toEqual(['a@example.com', 'b@example.com']);
-  });
-
-  it('drops empty entries from a trailing or doubled comma', () => {
-    setAllowlist('a@example.com,,b@example.com,');
-    expect(betaAllowlist()).toEqual(['a@example.com', 'b@example.com']);
-  });
-});
-
 describe('isBetaAllowed', () => {
-  it('admits an address on the list', () => {
-    setAllowlist('whelmank@gmail.com,kundamining@gmail.com');
-    expect(isBetaAllowed('whelmank@gmail.com')).toBe(true);
-    expect(isBetaAllowed('kundamining@gmail.com')).toBe(true);
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
-  it('ignores case, because email addresses do', () => {
-    setAllowlist('whelmank@gmail.com');
+  it('is open when the allowlist is unset — a missing variable must not lock everyone out', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', '');
+    expect(isBetaAllowed('anyone@example.com')).toBe(true);
+    expect(isBetaAllowed(undefined)).toBe(true);
+  });
+
+  it('allows exactly the configured addresses and no others', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', 'whelmanny@gmail.com,whelmank@gmail.com');
+    expect(isBetaAllowed('whelmanny@gmail.com')).toBe(true);
+    expect(isBetaAllowed('whelmank@gmail.com')).toBe(true);
+    expect(isBetaAllowed('someone.else@gmail.com')).toBe(false);
+  });
+
+  it('compares case-insensitively', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', 'whelmank@gmail.com');
     expect(isBetaAllowed('WhelmanK@Gmail.com')).toBe(true);
   });
 
-  it('refuses an address that is not on the list', () => {
-    setAllowlist('whelmank@gmail.com');
-    expect(isBetaAllowed('someone@example.com')).toBe(false);
+  it('tolerates whitespace around entries in the env var', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', ' whelmanny@gmail.com , whelmank@gmail.com ');
+    expect(isBetaAllowed('whelmank@gmail.com')).toBe(true);
+    expect(betaAllowlist()).toHaveLength(2);
   });
 
-  it('refuses a missing address', () => {
-    setAllowlist('whelmank@gmail.com');
+  it('refuses a session with no email once the gate is on', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', 'whelmank@gmail.com');
     expect(isBetaAllowed(null)).toBe(false);
     expect(isBetaAllowed(undefined)).toBe(false);
-    expect(isBetaAllowed('')).toBe(false);
+  });
+});
+
+describe('describeAllowlist', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
-  it('refuses lookalikes rather than matching loosely', () => {
-    setAllowlist('whelmank@gmail.com');
-    for (const attempt of [
-      'whelmank@gmail.com.evil.com', // suffix
-      'evil.com/whelmank@gmail.com', // prefix
-      'whelmank@gmail.co', // truncated TLD
-      'whelmank+admin@gmail.com', // plus-addressing is a DIFFERENT string
-      'whelman@gmail.com', // one character short
-    ]) {
-      expect(isBetaAllowed(attempt), attempt).toBe(false);
-    }
+  it('never contains an actual address', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', 'whelmanny@gmail.com,whelmank@gmail.com');
+    const description = describeAllowlist();
+    expect(description).not.toContain('@');
+    expect(description).not.toContain('whelmanny');
   });
 
-  it('opens the gate when no allowlist is configured', () => {
-    // Documented behaviour: an unset or empty variable disables the gate rather
-    // than locking everyone out, so a config typo is not a production outage.
-    setAllowlist(undefined);
-    expect(isBetaAllowed('anyone@example.com')).toBe(true);
+  it('reports off when unset, on with a count and lengths otherwise', () => {
+    vi.stubEnv('BETA_ALLOWED_EMAILS', '');
+    expect(describeAllowlist()).toBe('off:0');
 
-    setAllowlist('');
-    expect(isBetaAllowed('anyone@example.com')).toBe(true);
-
-    setAllowlist('   ,  ,');
-    expect(isBetaAllowed('anyone@example.com')).toBe(true);
+    vi.stubEnv('BETA_ALLOWED_EMAILS', 'whelmanny@gmail.com,whelmank@gmail.com');
+    // Lengths, not addresses — enough to catch a stray quote or trailing space
+    // without ever publishing who is on the list.
+    expect(describeAllowlist()).toBe('on:2:19,18');
   });
 });

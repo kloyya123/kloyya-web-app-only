@@ -1,3 +1,4 @@
+
 import type {
   IntegrationCategory,
   IntegrationDefinition,
@@ -5,94 +6,182 @@ import type {
 } from './integrations.js';
 
 /**
- * The integration catalogue — PRIVATE BETA.
+ * Kloyya integration catalogue.
  *
- * Six tools, not fifty. Kloyya Core Integrations (Private Beta) picks the set
- * that carries the most context per connection — email, calendar, and the two
- * places their documents live.
- *
- * WhatsApp Business is deliberately ABSENT despite being a headline beta
- * integration: the WhatsApp Cloud API cannot read message history at all.
- * Messages arrive only by webhook, forward-only, from the moment you connect. A
- * card promising to "summarize customer conversations" would summarize nothing
- * on the day it was clicked. It returns when it can keep that promise.
- * The long tail (Slack, Teams, Jira, Salesforce, GitHub, …) is documented as a
- * post-beta expansion and is deliberately absent: a catalogue is a promise that
- * each card works, and a card we cannot sync is a promise we are not keeping.
- *
- * Every id here is one the backend either syncs today (Google Calendar) or is
- * next to build. Adding a card is cheap; adding a card that does nothing costs a
- * user their trust the first time they click it.
- *
- * This is product configuration, not mock data, which is why it lives in
- * @kloyya/core rather than the web app's mock folder: the permission copy below
- * is a promise made to the user at the point of connecting ("Kloyya will read
- * your calendar; it will never share your data externally"), and the API is what
- * has to keep it. One catalogue, so the card cannot offer a scope the connector
- * doesn't request, and the connector cannot request one the card never showed.
- *
- * Permission sets are defined per category (what a calendar tool can expose is
- * the same whether it is Google's or Apple's), so every card carries the
- * spec-mandated review: what Kloyya will read, and what it will never do.
- * "Share data externally" is on every not-granted list deliberately.
+ * This catalogue is the product-level source of truth for the Connections
+ * Manager. Authentication/provider configuration is deliberately kept outside
+ * Core and handled by the web integration layer (Composio).
  */
 
 const PERMISSIONS: Record<IntegrationCategory, IntegrationPermissions> = {
   communication: {
-    granted: ['Read messages', 'Read threads', 'Read attachments'],
-    notGranted: ['Send messages', 'Delete messages', 'Share data externally'],
+    granted: [
+      'Read messages',
+      'Read threads',
+      'Read attachments',
+    ],
+    notGranted: [
+      'Send messages',
+      'Delete messages',
+      'Share data externally',
+    ],
   },
+
   calendar: {
-    granted: ['Read calendars', 'Read events', 'Read attendees', 'Read reminders'],
-    notGranted: ['Edit events', 'Delete events', 'Share data externally'],
+    granted: [
+      'Read calendars',
+      'Read events',
+      'Read attendees',
+      'Read reminders',
+    ],
+    notGranted: [
+      'Edit events',
+      'Delete events',
+      'Share data externally',
+    ],
   },
+
   documents: {
-    granted: ['Read files', 'Read folder structure', 'Read sharing metadata'],
-    notGranted: ['Edit files', 'Delete files', 'Share data externally'],
+    granted: [
+      'Read files',
+      'Read folder structure',
+      'Read sharing metadata',
+    ],
+    notGranted: [
+      'Edit files',
+      'Delete files',
+      'Share data externally',
+    ],
   },
+
   project_management: {
-    granted: ['Read projects', 'Read tasks', 'Read comments'],
-    notGranted: ['Edit tasks', 'Delete items', 'Share data externally'],
+    granted: [
+      'Read projects',
+      'Read tasks',
+      'Read comments',
+    ],
+    notGranted: [
+      'Edit tasks',
+      'Delete items',
+      'Share data externally',
+    ],
   },
+
   crm: {
-    granted: ['Read contacts', 'Read deals', 'Read activity history'],
-    notGranted: ['Edit records', 'Delete records', 'Share data externally'],
+    granted: [
+      'Read contacts',
+      'Read deals',
+      'Read activity history',
+    ],
+    notGranted: [
+      'Edit records',
+      'Delete records',
+      'Share data externally',
+    ],
   },
+
   engineering: {
-    granted: ['Read repositories', 'Read issues', 'Read pull requests'],
-    notGranted: ['Write code', 'Merge changes', 'Share data externally'],
+    granted: [
+      'Read repositories',
+      'Read issues',
+      'Read pull requests',
+    ],
+    notGranted: [
+      'Write code',
+      'Merge changes',
+      'Share data externally',
+    ],
   },
+
   design: {
-    granted: ['Read files', 'Read comments'],
-    notGranted: ['Edit designs', 'Share data externally'],
+    granted: [
+      'Read files',
+      'Read comments',
+    ],
+    notGranted: [
+      'Edit designs',
+      'Share data externally',
+    ],
   },
+
   meetings: {
-    granted: ['Read meetings', 'Read recordings', 'Read transcripts'],
-    notGranted: ['Schedule meetings', 'Delete recordings', 'Share data externally'],
+    granted: [
+      'Read meetings',
+      'Read recordings',
+      'Read transcripts',
+    ],
+    notGranted: [
+      'Schedule meetings',
+      'Delete recordings',
+      'Share data externally',
+    ],
   },
+
   finance: {
-    granted: ['Read invoices', 'Read transactions'],
-    notGranted: ['Create payments', 'Edit records', 'Share data externally'],
+    granted: [
+      'Read invoices',
+      'Read transactions',
+    ],
+    notGranted: [
+      'Create payments',
+      'Edit records',
+      'Share data externally',
+    ],
   },
+
   cloud_storage: {
-    granted: ['Read objects', 'Read metadata'],
-    notGranted: ['Write objects', 'Delete objects', 'Share data externally'],
+    granted: [
+      'Read objects',
+      'Read metadata',
+    ],
+    notGranted: [
+      'Write objects',
+      'Delete objects',
+      'Share data externally',
+    ],
   },
+
   ai_productivity: {
-    granted: ['Read conversations you choose to share'],
-    notGranted: ['Send prompts on your behalf', 'Share data externally'],
+    granted: [
+      'Read conversations you choose to share',
+    ],
+    notGranted: [
+      'Send prompts on your behalf',
+      'Share data externally',
+    ],
   },
+
   hr: {
-    granted: ['Read directory', 'Read org structure'],
-    notGranted: ['Edit employee data', 'Share data externally'],
+    granted: [
+      'Read directory',
+      'Read org structure',
+    ],
+    notGranted: [
+      'Edit employee data',
+      'Share data externally',
+    ],
   },
+
   marketing: {
-    granted: ['Read campaigns', 'Read performance metrics'],
-    notGranted: ['Send campaigns', 'Edit audiences', 'Share data externally'],
+    granted: [
+      'Read campaigns',
+      'Read performance metrics',
+    ],
+    notGranted: [
+      'Send campaigns',
+      'Edit audiences',
+      'Share data externally',
+    ],
   },
+
   custom: {
-    granted: ['Read the endpoints you approve'],
-    notGranted: ['Write operations unless explicitly granted', 'Share data externally'],
+    granted: [
+      'Read the endpoints you approve',
+    ],
+    notGranted: [
+      'Write operations unless explicitly granted',
+      'Share data externally',
+    ],
   },
 };
 
@@ -102,26 +191,311 @@ function define(
   category: IntegrationCategory,
   description: string,
   estimatedSyncMinutes: number,
+  icon: string,
 ): IntegrationDefinition {
-  return { id, name, category, description, permissions: PERMISSIONS[category], estimatedSyncMinutes };
+  return {
+    id,
+    name,
+    category,
+    description,
+    permissions: PERMISSIONS[category],
+    estimatedSyncMinutes,
+    icon,
+  };
 }
 
 export const INTEGRATION_CATALOG: IntegrationDefinition[] = [
-  // Email — "the central communication hub for nearly every organization".
-  define('gmail', 'Gmail', 'communication', 'Understands your email threads, priorities, and follow-ups.', 12),
-  define('outlook', 'Outlook', 'communication', 'Understands your email threads, priorities, and follow-ups.', 12),
-  // Calendar — "understand the user's schedule".
-  define('google_calendar', 'Google Calendar', 'calendar', 'Knows your schedule, attendees, and preparation windows.', 3),
-  define('outlook_calendar', 'Outlook Calendar', 'calendar', 'Knows your schedule, attendees, and preparation windows.', 3),
-  // Documents & knowledge.
-  define('google_drive', 'Google Drive', 'documents', 'Indexes the documents your decisions depend on.', 25),
-  define('notion', 'Notion', 'documents', 'Turns your workspace pages into organizational memory.', 15),
+  // ---------------------------------------------------------------------------
+  // COMMUNICATION
+  // ---------------------------------------------------------------------------
+
+  define(
+    'gmail',
+    'Gmail',
+    'communication',
+    'Understands your email threads, priorities, follow-ups, and communication history.',
+    12,
+    '/icons/gmail.svg',
+  ),
+
+  define(
+    'slack',
+    'Slack',
+    'communication',
+    'Reads the conversations and threads Kloyya is invited to so important decisions are not lost.',
+    10,
+    '/icons/slack.svg',
+  ),
+
+  define(
+    'whatsapp',
+    'WhatsApp',
+    'communication',
+    'Connects approved WhatsApp business conversations and customer communication.',
+    15,
+    '/icons/whatsapp.svg',
+  ),
+
+  define(
+    'outlook',
+    'Outlook',
+    'communication',
+    'Understands your Outlook email, threads, and communication history.',
+    12,
+    '/icons/outlook.svg',
+  ),
+
+  define(
+    'microsoft_teams',
+    'Microsoft Teams',
+    'communication',
+    'Reads approved Teams conversations and threads so decisions remain available to Kloyya.',
+    10,
+    '/icons/microsoft-teams.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // CALENDAR
+  // ---------------------------------------------------------------------------
+
+  define(
+    'google_calendar',
+    'Google Calendar',
+    'calendar',
+    'Knows your schedule, attendees, preparation windows, and upcoming commitments.',
+    3,
+    '/icons/google-calendar.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // DOCUMENTS & KNOWLEDGE
+  // ---------------------------------------------------------------------------
+
+  define(
+    'google_drive',
+    'Google Drive',
+    'documents',
+    'Indexes the documents and folders your decisions depend on.',
+    25,
+    '/icons/google-drive.svg',
+  ),
+
+  define(
+    'google_sheets',
+    'Google Sheets',
+    'documents',
+    'Understands approved spreadsheets, tables, and operational data.',
+    20,
+    '/icons/google-sheets.svg',
+  ),
+
+  define(
+    'google_docs',
+    'Google Docs',
+    'documents',
+    'Reads approved documents and turns organizational knowledge into usable context.',
+    15,
+    '/icons/google-docs.svg',
+  ),
+
+  define(
+    'notion',
+    'Notion',
+    'documents',
+    'Turns your workspace pages and knowledge base into organizational memory.',
+    15,
+    '/icons/notion.svg',
+  ),
+
+  define(
+    'airtable',
+    'Airtable',
+    'documents',
+    'Understands structured workspace data stored in approved Airtable bases.',
+    20,
+    '/icons/airtable.svg',
+  ),
+
+  define(
+    'onedrive',
+    'OneDrive',
+    'cloud_storage',
+    'Indexes approved files and folders stored in Microsoft OneDrive.',
+    25,
+    '/icons/onedrive.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // PRODUCTIVITY
+  // ---------------------------------------------------------------------------
+
+  define(
+    'google_tasks',
+    'Google Tasks',
+    'project_management',
+    'Understands personal and operational tasks managed through Google Tasks.',
+    5,
+    '/icons/google-tasks.svg',
+  ),
+
+  define(
+    'todoist',
+    'Todoist',
+    'project_management',
+    'Understands tasks, priorities, projects, and follow-ups managed in Todoist.',
+    8,
+    '/icons/todoist.svg',
+  ),
+
+  define(
+    'clickup',
+    'ClickUp',
+    'project_management',
+    'Reads approved projects, tasks, comments, and operational planning.',
+    15,
+    '/icons/clickup.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // CRM
+  // ---------------------------------------------------------------------------
+
+  define(
+    'hubspot',
+    'HubSpot',
+    'crm',
+    'Understands approved contacts, deals, activities, and customer history.',
+    20,
+    '/icons/hubspot.svg',
+  ),
+
+  define(
+    'salesforce',
+    'Salesforce',
+    'crm',
+    'Understands approved customer records, opportunities, and activity history.',
+    25,
+    '/icons/salesforce.svg',
+  ),
+
+  define(
+    'pipedrive',
+    'Pipedrive',
+    'crm',
+    'Understands sales pipelines, deals, contacts, and commercial activity.',
+    15,
+    '/icons/pipedrive.svg',
+  ),
+
+  define(
+    'zoho',
+    'Zoho',
+    'crm',
+    'Understands approved customer records, deals, and business activity in Zoho.',
+    20,
+    '/icons/zoho.svg',
+  ),
+
+  define(
+    'odoo',
+    'Odoo',
+    'crm',
+    'Connects approved business records and operational information from Odoo.',
+    25,
+    '/icons/odoo.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // SOCIAL & MARKETING
+  // ---------------------------------------------------------------------------
+
+  define(
+    'instagram',
+    'Instagram',
+    'marketing',
+    'Understands approved Instagram content, account activity, and performance signals.',
+    15,
+    '/icons/instagram.svg',
+  ),
+
+  define(
+    'facebook',
+    'Facebook',
+    'marketing',
+    'Understands approved Facebook pages, content activity, and performance signals.',
+    15,
+    '/icons/facebook.svg',
+  ),
+
+  define(
+    'linkedin',
+    'LinkedIn',
+    'marketing',
+    'Understands approved LinkedIn activity, content, and professional audience signals.',
+    15,
+    '/icons/linkedin.svg',
+  ),
+
+  define(
+    'meta_ads',
+    'Meta Ads',
+    'marketing',
+    'Understands approved advertising campaigns, performance, and marketing metrics.',
+    15,
+    '/icons/meta-ads.svg',
+  ),
+
+  define(
+    'mailchimp',
+    'Mailchimp',
+    'marketing',
+    'Understands approved email campaigns, performance metrics, and audience activity.',
+    15,
+    '/icons/mailchimp.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // COMMERCE & DESIGN
+  // ---------------------------------------------------------------------------
+
+  define(
+    'shopify',
+    'Shopify',
+    'finance',
+    'Understands approved store activity, orders, and commercial performance data.',
+    20,
+    '/icons/shopify.svg',
+  ),
+
+  define(
+    'canva',
+    'Canva',
+    'design',
+    'Reads approved designs and comments so Kloyya can understand the visual work behind decisions.',
+    15,
+    '/icons/canva.svg',
+  ),
+
+  // ---------------------------------------------------------------------------
+  // MEETINGS
+  // ---------------------------------------------------------------------------
+
+  define(
+    'zoom',
+    'Zoom',
+    'meetings',
+    'Understands approved meetings, recordings, and transcripts.',
+    15,
+    '/icons/zoom.svg',
+  ),
+
+  define(
+    'google_meet',
+    'Google Meet',
+    'meetings',
+    'Understands approved meeting recordings, transcripts, and meeting context.',
+    15,
+    '/icons/google-meets.svg',
+  ),
 ];
 
-
-/**
- * Which integrations Northwind already has connected — the same set that powers
- * the Phase-11 source network, so the Trust Center, the Connection Manager, and
- * the dashboard widget all tell one story. Salesforce's expired token and
- * Teams' paused sync appear here as errors, exactly as they do in /trust.
- */

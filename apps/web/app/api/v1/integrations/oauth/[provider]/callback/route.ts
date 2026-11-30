@@ -6,31 +6,18 @@ import type { AppDb } from '@kloyya/db/client';
 import {
   failConnection,
   storeGoogleTokens,
-  storeMicrosoftTokens,
   storeNotionTokens,
+  storeSlackTokens,
   type StartContext,
   type StoreResult,
 } from '@server/integrations/connect';
 import { exchangeGoogleCode } from '@server/integrations/google';
-import { exchangeMicrosoftCode } from '@server/integrations/microsoft';
 import { exchangeNotionCode } from '@server/integrations/notion';
 import type { ProviderTokens } from '@server/integrations/oauth';
+import { exchangeSlackCode } from '@server/integrations/slack';
 import { decodeState } from '@server/integrations/state';
 
-/**
- * The OAuth redirect-back, shared by every provider.
- *
- * Deliberately NOT session-guarded: the provider sends the browser here, and the
- * cookie may not survive the cross-site redirect. The signed `state` IS the
- * authorization — it proves we started this flow, for this user, recently.
- * Everything trusted comes out of that signature, never the query string. A
- * forged or stale state is where an attacker would graft their account onto
- * someone else's workspace; nothing is written on that path.
- *
- * The caller is a browser, so failures redirect to /connections?status=… rather
- * than returning a JSON envelope.
- */
-type Provider = 'google' | 'microsoft' | 'notion';
+type Provider = 'google' | 'notion' | 'slack';
 
 interface ProviderAdapter {
   label: string;
@@ -56,24 +43,9 @@ function adapterFor(provider: Provider): ProviderAdapter | null {
             code,
             clientId: config.GOOGLE_OAUTH_CLIENT_ID!,
             clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET!,
-            redirectUri: config.GOOGLE_OAUTH_REDIRECT_URI,
+            redirectUri: config.GOOGLE_OAUTH_REDIRECT_URI!,
           }),
         store: storeGoogleTokens,
-      };
-    case 'microsoft':
-      return {
-        label: 'Microsoft',
-        configured: Boolean(
-          config.MICROSOFT_OAUTH_CLIENT_ID && config.MICROSOFT_OAUTH_CLIENT_SECRET,
-        ),
-        exchange: (code) =>
-          exchangeMicrosoftCode({
-            code,
-            clientId: config.MICROSOFT_OAUTH_CLIENT_ID!,
-            clientSecret: config.MICROSOFT_OAUTH_CLIENT_SECRET!,
-            redirectUri: config.MICROSOFT_OAUTH_REDIRECT_URI,
-          }),
-        store: storeMicrosoftTokens,
       };
     case 'notion':
       return {
@@ -84,9 +56,22 @@ function adapterFor(provider: Provider): ProviderAdapter | null {
             code,
             clientId: config.NOTION_OAUTH_CLIENT_ID!,
             clientSecret: config.NOTION_OAUTH_CLIENT_SECRET!,
-            redirectUri: config.NOTION_OAUTH_REDIRECT_URI,
+            redirectUri: config.NOTION_OAUTH_REDIRECT_URI!,
           }),
         store: storeNotionTokens,
+      };
+    case 'slack':
+      return {
+        label: 'Slack',
+        configured: Boolean(config.SLACK_OAUTH_CLIENT_ID && config.SLACK_OAUTH_CLIENT_SECRET),
+        exchange: (code) =>
+          exchangeSlackCode({
+            code,
+            clientId: config.SLACK_OAUTH_CLIENT_ID!,
+            clientSecret: config.SLACK_OAUTH_CLIENT_SECRET!,
+            redirectUri: config.SLACK_OAUTH_REDIRECT_URI!,
+          }),
+        store: storeSlackTokens,
       };
   }
 }
@@ -104,9 +89,7 @@ export async function GET(
 ): Promise<Response> {
   const { provider } = await route.params;
   const adapter =
-    provider === 'google' || provider === 'microsoft' || provider === 'notion'
-      ? adapterFor(provider)
-      : null;
+    provider === 'google' || provider === 'notion' || provider === 'slack' ? adapterFor(provider) : null;
   if (!adapter) return NextResponse.redirect(back('invalid'));
 
   const params = req.nextUrl.searchParams;
@@ -130,7 +113,6 @@ export async function GET(
   };
   const integrationId = decoded.state.integrationId;
 
-  // The user declined on the consent screen. Not an error to shout about.
   if (providerError || !code) {
     await failConnection(db, start, integrationId, 'The connection was cancelled before it finished.');
     return NextResponse.redirect(back('cancelled', integrationId));

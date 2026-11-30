@@ -18,9 +18,22 @@ import { z } from 'zod';
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
+  /**
+   * The kill switch. Flip to `"true"` in Vercel's env vars (no redeploy
+   * needed — it's read fresh on the next invocation) to take the API down
+   * cleanly with a 503 rather than whatever a real outage would otherwise do.
+   * The site-wide half of this lives in middleware.ts, read directly from
+   * `process.env` there rather than through this module — middleware runs in
+   * the Edge runtime, where pulling in this file's full validated config
+   * (server-only, Node-targeted) is the wrong tool for one boolean.
+   */
+  MAINTENANCE_MODE: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+
   DATABASE_URL: z.string().url().optional(),
   DIRECT_URL: z.string().url().optional(),
-  REDIS_URL: z.string().optional(),
 
   // Supabase. NEXT_PUBLIC_SUPABASE_URL is also read by browser code; validated
   // here too so a misconfigured deployment fails at boot, not at first request.
@@ -70,15 +83,6 @@ const schema = z.object({
     .url()
     .default('http://localhost:3000/api/v1/integrations/oauth/google/callback'),
 
-  // Microsoft OAuth (Outlook mail + calendar via Graph). One Azure app, common
-  // authority. Optional for the same reason as Google's.
-  MICROSOFT_OAUTH_CLIENT_ID: z.string().min(1).optional(),
-  MICROSOFT_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
-  MICROSOFT_OAUTH_REDIRECT_URI: z
-    .string()
-    .url()
-    .default('http://localhost:3000/api/v1/integrations/oauth/microsoft/callback'),
-
   // Notion OAuth (pages + databases via search). Its tokens never expire, so
   // there is no refresh secret to rotate — just the client pair. The callback
   // lives under /oauth/ so it can't collide with the `notion` integration id.
@@ -89,14 +93,58 @@ const schema = z.object({
     .url()
     .default('http://localhost:3000/api/v1/integrations/oauth/notion/callback'),
 
+  // Slack OAuth (Bot Token Scopes — the app is added to a workspace, not one
+  // member's account). The bot token doesn't expire, so there is no refresh
+  // secret here either, same reasoning as Notion above.
+  SLACK_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  SLACK_OAUTH_CLIENT_SECRET: z.string().min(1).optional(),
+  SLACK_OAUTH_REDIRECT_URI: z
+    .string()
+    .url()
+    .default('http://localhost:3000/api/v1/integrations/oauth/slack/callback'),
+  // Verifies every incoming Events API request actually came from Slack (HMAC
+  // over the raw body, per Slack's signing spec) — the webhook route refuses
+  // every request if this isn't set, rather than trusting an unsigned one.
+  SLACK_SIGNING_SECRET: z.string().min(1).optional(),
+
   // AI (Ask Kloyya). Provider-neutral: AI_PROVIDER picks the default, and the
   // selected provider's key powers it. Both keys are server-only and optional —
   // absent, Ask Kloyya degrades to an honest "not configured" state.
-  AI_PROVIDER: z.enum(['openai', 'anthropic']).default('openai'),
+  /**
+   * Trusted web search (Level 3 of the source hierarchy). Both optional: with
+   * neither set, Ask Kloyya answers from the workspace alone, exactly as it did
+   * before the feature existed. Perplexity wins if both are present.
+   */
+  PERPLEXITY_API_KEY: z.string().min(1).optional(),
+  PERPLEXITY_MODEL: z.string().min(1).default('sonar'),
+  TAVILY_API_KEY: z.string().min(1).optional(),
+
+  /**
+   * The Sonar model that ANSWERS questions, as opposed to PERPLEXITY_MODEL
+   * above, which finds sources. Both roles run on the one key, but they want
+   * different settings — and eventually different models, since answering a hard
+   * question well is a different job from listing links. Kept as two variables so
+   * tuning one can never silently retune the other.
+   */
+  PERPLEXITY_CHAT_MODEL: z.string().min(1).default('sonar'),
+
+  // The preferred provider — but resolveAiProvider() (server/ai/provider.ts)
+  // falls back through whichever of the five actually have a key configured
+  // if this one doesn't, so this is a preference, not a hard requirement.
+  AI_PROVIDER: z.enum(['openai', 'anthropic', 'perplexity', 'nvidia', 'huggingface']).default('openai'),
   OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_MODEL: z.string().min(1).default('gpt-4o-mini'),
   ANTHROPIC_API_KEY: z.string().min(1).optional(),
   ANTHROPIC_MODEL: z.string().min(1).default('claude-opus-4-8'),
+  // NVIDIA's hosted inference API (OpenAI-compatible). Optional, same
+  // degrade-honestly reasoning as the others.
+  NVIDIA_API_KEY: z.string().min(1).optional(),
+  NVIDIA_MODEL: z.string().min(1).default('openai/gpt-oss-120b'),
+  // Hugging Face's inference router — one endpoint in front of many hosted
+  // open-weight models. Optional; unset simply means this provider is
+  // skipped in the fallback chain, same as any other missing key.
+  HUGGINGFACE_API_KEY: z.string().min(1).optional(),
+  HUGGINGFACE_MODEL: z.string().min(1).default('deepseek-ai/DeepSeek-V4-Flash:novita'),
 
   // Payments. Provider-neutral: 'none' is the beta scaffold (records the chosen
   // plan, takes no money). Raw card data never touches this server either way.
@@ -106,6 +154,55 @@ const schema = z.object({
   // blunt abuse guard on every guarded route (the Ask per-day cap is a separate
   // entitlement limit). `0` disables it. Coerced because env vars are strings.
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(120),
+
+  /**
+   * A tighter, per-minute guard on the routes that call an AI provider.
+   *
+   * The Ask per-day entitlement cap stops someone from running up costs over
+   * a day, but says nothing about the next 60 seconds — nothing previously
+   * stopped a burst of, say, 100 Ask requests in one minute, each a real
+   * OpenAI call, all still comfortably inside both the daily cap and the
+   * general 120/min route limit above. This is deliberately much lower than
+   * RATE_LIMIT_PER_MINUTE: a real back-and-forth with Ask Kloyya rarely needs
+   * more than a handful of questions a minute; a tight loop trying to run up
+   * a bill does.
+   */
+  AI_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(8),
+
+  /**
+   * Shared secret for the scheduled-sync endpoint.
+   *
+   * That route acts on every workspace, so it cannot be guarded by a session
+   * the way the rest of the API is — the caller is Vercel Cron, not a person.
+   * Optional so local development and preview deploys boot without it, but the
+   * route refuses to run when it is unset rather than defaulting to open: an
+   * unauthenticated endpoint that syncs every tenant is worse than one that
+   * does not run at all.
+   */
+  CRON_SECRET: z.string().min(1).optional(),
+
+  /**
+   * Web Push (desktop notifications). Optional, same reasoning as the OAuth
+   * pairs above: the app boots without them, and push delivery no-ops with a
+   * clear log line rather than crashing whatever triggered it. The public key
+   * is also read client-side (as NEXT_PUBLIC_VAPID_PUBLIC_KEY) for
+   * `PushManager.subscribe()` — kept as two separate env vars rather than one,
+   * since only the public half is safe in a browser bundle.
+   */
+  VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+  VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+  /** The `mailto:` or URL a push service can use to contact us about this key, per the VAPID spec. */
+  VAPID_SUBJECT: z.string().min(1).default('mailto:contactsupport@kloyya.com'),
+
+  /**
+   * Error tracking (Sentry). A DSN is not a secret — it only lets a client
+   * *send* events, never read them — so it is `NEXT_PUBLIC_`, read directly by
+   * the browser, edge, and server Sentry configs alike. Same degrade-honestly
+   * shape as every other optional integration here: unset means Sentry's own
+   * SDK no-ops, not that anything here has to branch on its presence.
+   */
+  NEXT_PUBLIC_SENTRY_DSN: z.string().url().optional(),
 });
 
 export type Config = z.infer<typeof schema>;

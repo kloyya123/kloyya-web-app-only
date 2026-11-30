@@ -4,7 +4,7 @@ import { withTenantScope } from '@kloyya/db/scope';
 import { connections } from '@kloyya/db/schema';
 import type { TokenCrypto } from '../crypto/tokens';
 import { GOOGLE_SCOPES } from './google';
-import { MICROSOFT_SCOPES } from './microsoft';
+import { SLACK_SCOPES } from './slack';
 import type { ProviderTokens } from './oauth';
 
 // StartContext + resolveStartContext moved to the tenant layer (server/tenant.ts)
@@ -59,13 +59,13 @@ export type StoreResult =
 /**
  * Persist the tokens a provider returned. Shared by every OAuth connector.
  *
- * `scopeGranted` is the one part that differs by provider: Google echoes every
- * scope it granted verbatim, so an exact-includes check is right; Microsoft omits
- * the OIDC scopes from the token response and may return the resource scope in
- * short or full form, so its check is a suffix match on the resource scope alone.
- * Everything else — refuse a missing refresh token, encrypt before storing, never
- * write plaintext — is identical, so it lives here once.
+ * `scopeGranted` is the one part that differs by provider — Google echoes
+ * every scope it granted verbatim, so an exact-includes check is right, and
+ * each provider supplies its own check accordingly. Everything else — refuse
+ * a missing refresh token, encrypt before storing, never write plaintext —
+ * is identical, so it lives here once.
  */
+
 export async function storeProviderTokens(
   db: AppDb,
   crypto: TokenCrypto,
@@ -116,6 +116,9 @@ export async function storeProviderTokens(
         ...(tokens.expiresAt ? { accessTokenExpiresAt: tokens.expiresAt } : {}),
         grantedScopes: tokens.grantedScopes,
         errorReason: null,
+        // Seed provider metadata (e.g. Slack's team id) at connect time — most
+        // providers pass nothing here, and the column already defaults to '{}'.
+        ...(tokens.metadata ? { syncCursors: tokens.metadata } : {}),
       })
       .onConflictDoUpdate({
         target: [connections.workspaceId, connections.integrationId],
@@ -127,6 +130,17 @@ export async function storeProviderTokens(
           accessTokenExpiresAt: tokens.expiresAt ?? null,
           grantedScopes: tokens.grantedScopes,
           errorReason: null,
+          // A fresh token means the sync pipeline knows nothing about what this
+          // token can reach yet — most importantly after a revoke-then-reconnect,
+          // where the row otherwise still carries the OLD token's lastSyncedAt.
+          // useFirstSync (features/connections/use-first-sync.ts) only auto-syncs
+          // when this is null, so leaving the old value meant a reconnect after
+          // a revoked/rotated OAuth client silently never synced again.
+          lastSyncedAt: null,
+          // Only touched when the provider actually returns metadata (Slack) —
+          // Google/Notion's sync cursors must survive a reconnect untouched,
+          // exactly as before this field existed.
+          ...(tokens.metadata ? { syncCursors: tokens.metadata } : {}),
         },
       });
   });
@@ -151,32 +165,6 @@ export function storeGoogleTokens(
 }
 
 /**
- * Microsoft omits offline_access/openid from the token response and may return
- * the resource scope short (Mail.Read) or full (…/Mail.Read), so we verify only
- * the resource scope, by suffix.
- */
-export function storeMicrosoftTokens(
-  db: AppDb,
-  crypto: TokenCrypto,
-  ctx: StartContext,
-  integrationId: string,
-  tokens: ProviderTokens,
-): Promise<StoreResult> {
-  // The resource scope is the last one in the requested list (offline_access,
-  // openid, profile, email, then the Graph scope).
-  const resourceScope = (MICROSOFT_SCOPES[integrationId] ?? []).at(-1) ?? '';
-  const resourceSuffix = resourceScope.split('/').at(-1) ?? resourceScope;
-
-  return storeProviderTokens(db, crypto, ctx, integrationId, tokens, {
-    requiredScopes: [resourceScope],
-    scopeGranted: (granted) =>
-      resourceSuffix.length === 0 || granted.some((s) => s.endsWith(resourceSuffix)),
-    noRefreshMessage:
-      'Microsoft did not return a refresh token, so the connection would expire within the hour. Reconnect and grant offline access.',
-  });
-}
-
-/**
  * Notion has no OAuth scopes and no refresh token: access is per-page, granted in
  * Notion's own UI, and the token never expires. So there is nothing to verify and
  * nothing to refresh — just store what came back.
@@ -196,6 +184,62 @@ export function storeNotionTokens(
   });
 }
 
+/**
+ * Slack grants bot scopes exactly, the same as Google, so an exact-includes
+ * check is right. The bot token never expires (token rotation is off), so —
+ * like Notion — a missing refresh token is expected, not a failure.
+ */
+export function storeSlackTokens(
+  db: AppDb,
+  crypto: TokenCrypto,
+  ctx: StartContext,
+  integrationId: string,
+  tokens: ProviderTokens,
+): Promise<StoreResult> {
+  return storeProviderTokens(db, crypto, ctx, integrationId, tokens, {
+    requiredScopes: SLACK_SCOPES,
+    scopeGranted: (granted, required) => required.every((s) => granted.includes(s)),
+    noRefreshMessage: null,
+  });
+}
+/**
+ * Persist a successful Composio connection.
+ *
+ * Composio holds and refreshes the actual OAuth tokens on its side — Kloyya
+ * never sees them. What lands here is just the connected_account id, which is
+ * enough to call tools through Composio later and enough for the rest of the
+ * app (dashboard, Ask Kloyya, the connection manager) to see this as
+ * 'connected', because they all read this same table.
+ */
+export async function storeComposioConnection(
+  db: AppDb,
+  ctx: StartContext,
+  integrationId: string,
+  connectedAccountId: string,
+): Promise<void> {
+  await withTenantScope(db, ctx.organizationId, async (tx) => {
+    await tx
+      .insert(connections)
+      .values({
+        organizationId: ctx.organizationId,
+        workspaceId: ctx.workspaceId,
+        integrationId,
+        status: 'connected',
+        connectedByUserId: ctx.userId,
+        composioConnectedAccountId: connectedAccountId,
+        errorReason: null,
+      })
+      .onConflictDoUpdate({
+        target: [connections.workspaceId, connections.integrationId],
+        set: {
+          status: 'connected',
+          connectedByUserId: ctx.userId,
+          composioConnectedAccountId: connectedAccountId,
+          errorReason: null,
+        },
+      });
+  });
+}
 /** Put a connection into `error` with a reason a human can act on. */
 export async function failConnection(
   db: AppDb,

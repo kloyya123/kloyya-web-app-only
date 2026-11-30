@@ -22,3 +22,6 @@ export * from './feedback.js';
 export * from './knowledge.js';
 export * from './search.js';
 export * from './sources.js';
+
+// ✅ CETTE LIGNE EST OBLIGATOIRE POUR QUE LE BUILD PASSE :
+export * from './unified-event.js';

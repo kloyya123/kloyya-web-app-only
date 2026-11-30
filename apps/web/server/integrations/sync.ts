@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { AppDb } from '@kloyya/db/client';
 import { withTenantScope } from '@kloyya/db/scope';
 import { connections, syncRecords } from '@kloyya/db/schema';
@@ -19,6 +19,13 @@ import {
   NotionUnauthorizedError,
   type RawNotionItem,
 } from './notion-client';
+import {
+  listSlackChannelHistory,
+  listSlackConversations,
+  SlackTransientError,
+  SlackUnauthorizedError,
+} from './slack-client';
+import { validateSlackMessages } from './validation';
 import { GoogleTransientError, SyncTokenExpiredError } from './google-http';
 import { isCancelled, listCalendars, listEvents, type RawGoogleEvent } from './google-calendar';
 import {
@@ -26,7 +33,6 @@ import {
   getMessage,
   listGmailHistory,
   listRecentMessageIds,
-  type RawGmailMessage,
 } from './gmail';
 import {
   getDriveStartPageToken,
@@ -35,10 +41,6 @@ import {
   listDriveFiles,
   type RawDriveFile,
 } from './google-drive';
-import { validateGraphItems } from './validation';
-import { GraphTransientError, listOutlookCalendarDelta, listOutlookMailDelta } from './graph';
-import { refreshMicrosoftToken } from './microsoft';
-
 /**
  * The Google Calendar sync.
  *
@@ -48,8 +50,87 @@ import { refreshMicrosoftToken } from './microsoft';
  * pipeline change its mind later without re-reading everyone's calendar.
  */
 
-/** A first sync reaches back this far. A decade of history helps nobody today. */
-const FIRST_SYNC_WINDOW_DAYS = 90;
+/**
+ * A first sync reaches back this far.
+ *
+ * Was 90 days. On a busy mailbox that is thousands of messages, each needing its
+ * own round trip, and the run never finished inside the function's 60-second
+ * budget — so nothing was ever written and the dashboard stayed empty. Two weeks
+ * is what a chief of staff can actually act on, and it lands in seconds. Older
+ * mail is not lost: the cursor advances, and later runs reach further back.
+ */
+const FIRST_SYNC_WINDOW_DAYS = 14;
+
+/**
+ * Wall-clock budget for one sync run.
+ *
+ * The route reserves 60 seconds; this stops well short so there is room to save
+ * the cursor and return a clean result rather than being killed mid-write. When
+ * the budget runs out the run stops early and reports `truncated` — the cursor
+ * is deliberately NOT advanced past the unread remainder, so the next run picks
+ * up the rest. Every write is an idempotent upsert, so re-reading an overlap
+ * costs nothing.
+ *
+ * This is what makes "a sync finishes in under a minute" a property of the code
+ * rather than a hope about someone's mailbox size.
+ */
+const SYNC_BUDGET_MS = 40_000;
+
+/** How many provider objects to fetch at once. */
+const FETCH_CONCURRENCY = 12;
+
+/**
+ * Rows per batched write.
+ *
+ * Comfortably under Postgres's 65535 bound-parameter limit even at ten columns
+ * a row, with headroom to spare — this is a safety cap for an unusually large
+ * first sync, not a number tuned against the limit.
+ */
+const LAND_CHUNK_SIZE = 500;
+
+/** When this run must stop doing new work. */
+function deadlineFrom(deps: SyncDeps): number {
+  const start = deps.now?.() ?? Date.now();
+  return start + (deps.budgetMs ?? SYNC_BUDGET_MS);
+}
+
+/**
+ * Map over items with bounded parallelism, stopping at the deadline.
+ *
+ * Sequential per-object fetches were the whole problem: a thousand messages meant
+ * a thousand round trips end to end. Running a dozen at once turns minutes into
+ * seconds without pretending the provider has no rate limit.
+ *
+ * Returns what it managed plus whether it ran out of time, so the caller can
+ * decide what that means for its cursor.
+ */
+async function fetchWithBudget<T, R>(
+  items: T[],
+  deadline: number,
+  fn: (item: T) => Promise<R | null>,
+): Promise<{ results: R[]; truncated: boolean }> {
+  const results: R[] = [];
+  let index = 0;
+  let truncated = false;
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      if (Date.now() >= deadline) {
+        truncated = true;
+        return;
+      }
+      const current = index++;
+      if (current >= items.length) return;
+      const value = await fn(items[current]!);
+      if (value !== null) results.push(value);
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(FETCH_CONCURRENCY, items.length) }, () => worker()),
+  );
+  return { results, truncated };
+}
 
 export interface SyncOutcome {
   ok: boolean;
@@ -75,78 +156,103 @@ export interface SyncDeps {
   now?: () => number;
   /** Called for each record refused before storage, so rejections are visible. */
   onRejected?: (calendarId: string, failure: { externalId: string | null; reason: string }) => void;
+  /** Override the wall-clock budget. Tests use a small value; production uses the default. */
+  budgetMs?: number;
 }
 
 function hashPayload(payload: unknown): string {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
+/** One provider object, reduced to what landing it needs to know. */
+export interface RecordToLand {
+  resourceType: string;
+  externalId: string;
+  payload: unknown;
+  cancelled: boolean;
+}
+
 /**
- * Land one provider object.
+ * Land a page of provider objects in as few round trips as the database will
+ * allow.
  *
- * The hash is what makes a re-sync cheap: Google re-sends objects that haven't
- * changed, and rewriting them would churn the table and wake the pipeline for
- * nothing. Returns whether anything was actually written.
+ * This used to be `landRecord`, called once per object: a SELECT to compare the
+ * content hash, then an INSERT — so a first sync with a thousand messages spent
+ * roughly two thousand sequential round trips talking to Postgres before any
+ * Gmail time was even counted. This is one `INSERT ... ON CONFLICT DO UPDATE`
+ * per chunk instead.
+ *
+ * The WHERE clause on the update is what replaces the old SELECT: a row is only
+ * rewritten when its content hash changed or its tombstone state flipped — the
+ * same skip rule as before, but decided by Postgres in the statement itself
+ * rather than by a query we ran first. `RETURNING` then tells us which rows were
+ * actually written: Postgres omits a conflicting row from RETURNING when its
+ * `DO UPDATE ... WHERE` condition is false, which is exactly the "nothing
+ * changed" case the old SELECT used to detect.
  */
-async function landRecord(
+export async function landRecords(
   db: AppDb,
   ctx: StartContext,
   connectionId: string,
   integrationId: string,
-  resourceType: string,
-  externalId: string,
-  payload: unknown,
-  cancelled: boolean,
+  records: RecordToLand[],
   now: Date,
-): Promise<boolean> {
-  const contentHash = hashPayload(payload);
+): Promise<{ written: number; tombstoned: number }> {
+  if (records.length === 0) return { written: 0, tombstoned: 0 };
+
+  // Last write wins. A single INSERT cannot touch the same conflict target
+  // twice — Postgres raises "ON CONFLICT DO UPDATE command cannot affect row a
+  // second time" — and while a provider page repeating a (resourceType,
+  // externalId) pair would be unusual, it costs nothing to make it impossible
+  // rather than to trust every provider never does it.
+  const deduped = new Map<string, RecordToLand>();
+  for (const record of records) {
+    deduped.set(`${record.resourceType}:${record.externalId}`, record);
+  }
+  const unique = [...deduped.values()];
 
   return withTenantScope(db, ctx.organizationId, async (tx) => {
-    const [existing] = await tx
-      .select({ contentHash: syncRecords.contentHash, deletedAtSource: syncRecords.deletedAtSource })
-      .from(syncRecords)
-      .where(
-        and(
-          eq(syncRecords.connectionId, connectionId),
-          eq(syncRecords.resourceType, resourceType),
-          eq(syncRecords.externalId, externalId),
-        ),
-      )
-      .limit(1);
+    let written = 0;
+    let tombstoned = 0;
 
-    const alreadyTombstoned = existing?.deletedAtSource != null;
-    if (existing && existing.contentHash === contentHash && alreadyTombstoned === cancelled) {
-      return false;
-    }
-
-    await tx
-      .insert(syncRecords)
-      .values({
+    for (let i = 0; i < unique.length; i += LAND_CHUNK_SIZE) {
+      const chunk = unique.slice(i, i + LAND_CHUNK_SIZE);
+      const rows = chunk.map((record) => ({
         organizationId: ctx.organizationId,
         workspaceId: ctx.workspaceId,
         connectionId,
         integrationId,
-        resourceType,
-        externalId,
-        payload: payload as object,
-        contentHash,
+        resourceType: record.resourceType,
+        externalId: record.externalId,
+        payload: record.payload as object,
+        contentHash: hashPayload(record.payload),
         fetchedAt: now,
-        ...(cancelled ? { deletedAtSource: now } : {}),
-      })
-      .onConflictDoUpdate({
-        target: [syncRecords.connectionId, syncRecords.resourceType, syncRecords.externalId],
-        set: {
-          payload: payload as object,
-          contentHash,
-          fetchedAt: now,
-          // A cancelled/deleted object is tombstoned, not removed — "this was
-          // cancelled" is intelligence. Re-appearing clears the tombstone, because
-          // providers do let objects come back.
-          deletedAtSource: cancelled ? now : null,
-        },
-      });
+        // A cancelled/deleted object is tombstoned, not removed — "this was
+        // cancelled" is intelligence. Re-appearing clears the tombstone, because
+        // providers do let objects come back.
+        deletedAtSource: record.cancelled ? now : null,
+      }));
 
-    return true;
+      const touched = await tx
+        .insert(syncRecords)
+        .values(rows)
+        .onConflictDoUpdate({
+          target: [syncRecords.connectionId, syncRecords.resourceType, syncRecords.externalId],
+          set: {
+            payload: sql`excluded.payload`,
+            contentHash: sql`excluded.content_hash`,
+            fetchedAt: sql`excluded.fetched_at`,
+            deletedAtSource: sql`excluded.deleted_at_source`,
+          },
+          where: sql`${syncRecords.contentHash} <> excluded.content_hash or (${syncRecords.deletedAtSource} is null) <> (excluded.deleted_at_source is null)`,
+        })
+        .returning({ deletedAtSource: syncRecords.deletedAtSource });
+
+      written += touched.length;
+      tombstoned += touched.filter((row) => row.deletedAtSource !== null).length;
+    }
+
+    return { written, tombstoned };
   });
 }
 
@@ -280,24 +386,23 @@ export async function syncGoogleCalendar(
         deps.onRejected?.(calendar.id, failure);
       }
 
-      for (const event of batch.valid) {
-        const cancelled = isCancelled(event);
-        const changed = await landRecord(
-          db,
-          ctx,
-          connection.id,
-          integrationId,
-          'calendar_event',
-          event.id,
-          event,
-          cancelled,
-          now,
-        );
-        if (changed) {
-          written += 1;
-          if (cancelled) tombstoned += 1;
-        }
-      }
+      // One write for this calendar's page, rather than one per event — see
+      // landRecords.
+      const landed = await landRecords(
+        db,
+        ctx,
+        connection.id,
+        integrationId,
+        batch.valid.map((event) => ({
+          resourceType: 'calendar_event',
+          externalId: event.id,
+          payload: event,
+          cancelled: isCancelled(event),
+        })),
+        now,
+      );
+      written += landed.written;
+      tombstoned += landed.tombstoned;
 
       // Only a final page yields a token. Storing null would silently downgrade
       // the next run to a full read.
@@ -337,8 +442,6 @@ export async function syncGoogleCalendar(
 const GMAIL_CURSOR_KEY = 'mailbox';
 /** Drive is one change stream, so one cursor — its opaque page token. */
 const DRIVE_CURSOR_KEY = 'changes';
-/** Graph carries the cursor as a whole @odata.deltaLink URL. */
-const GRAPH_CURSOR_KEY = 'delta';
 /** Notion has no cursor of its own; ours is a last_edited_time high-water mark. */
 const NOTION_CURSOR_KEY = 'last_edited';
 
@@ -370,6 +473,7 @@ export async function syncGmail(
   const integrationId = 'gmail';
   const now = new Date((deps.now ?? Date.now)());
   const fetchOpt = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
+  const deadline = deadlineFrom(deps);
 
   const connection = await readConnection(db, ctx, integrationId);
   if (!connection) {
@@ -421,57 +525,57 @@ export async function syncGmail(
       });
     }
 
-    // Tombstone the deletions Gmail reported. A raw payload isn't needed to say
-    // "gone"; the id and the tombstone are the record.
-    for (const id of deletedIds) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        'message',
-        id,
-        { id, deleted: true },
-        true,
-        now,
-      );
-      if (changed) {
-        written += 1;
-        tombstoned += 1;
-      }
-    }
-
     // Fetch and land the changed messages, metadata only.
-    const fetchedMessages: RawGmailMessage[] = [];
-    for (const id of changedIds) {
-      const message = await getMessage({ accessToken: token.accessToken, id, ...fetchOpt });
-      // null = deleted between list and get. An ordinary race, skipped.
-      if (message) fetchedMessages.push(message);
-    }
+    // Bounded parallelism against a wall clock. Sequentially, a large mailbox
+    // meant one round trip per message and the run was killed before writing
+    // anything; a dozen at a time finishes in seconds, and the deadline
+    // guarantees we stop with time left to save the cursor.
+    const { results: fetchedMessages, truncated } = await fetchWithBudget(
+      changedIds,
+      deadline,
+      (id) => getMessage({ accessToken: token.accessToken, id, ...fetchOpt }),
+    );
     fetched = fetchedMessages.length + deletedIds.length;
 
     const batch = validateGmailMessages(fetchedMessages);
     rejected += batch.rejected.length;
     for (const failure of batch.rejected) deps.onRejected?.('mailbox', failure);
 
-    for (const message of batch.valid) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        'message',
-        message.id,
-        message,
-        false,
-        now,
-      );
-      if (changed) written += 1;
-    }
+    // Tombstones and live messages land together, one write for the whole run —
+    // see landRecords. A tombstone carries no payload beyond the id; the history
+    // feed says a message is gone, not what it contained.
+    const landed = await landRecords(
+      db,
+      ctx,
+      connection.id,
+      integrationId,
+      [
+        ...deletedIds.map((id) => ({
+          resourceType: 'message',
+          externalId: id,
+          payload: { id, deleted: true },
+          cancelled: true,
+        })),
+        ...batch.valid.map((message) => ({
+          resourceType: 'message',
+          externalId: message.id,
+          payload: message,
+          cancelled: false,
+        })),
+      ],
+      now,
+    );
+    written += landed.written;
+    tombstoned += landed.tombstoned;
 
-    // The profile's historyId is the true "you are caught up to here" marker.
-    const nextHistoryId = await getMailboxHistoryId({ accessToken: token.accessToken, ...fetchOpt });
-    if (nextHistoryId) cursors[GMAIL_CURSOR_KEY] = nextHistoryId;
+    // The profile's historyId is the true "you are caught up to here" marker —
+    // so it is only advanced on a COMPLETE pass. Advancing it after a truncated
+    // run would silently skip everything we did not reach, and the gap would
+    // never be noticed because the next run would start after it.
+    if (!truncated) {
+      const nextHistoryId = await getMailboxHistoryId({ accessToken: token.accessToken, ...fetchOpt });
+      if (nextHistoryId) cursors[GMAIL_CURSOR_KEY] = nextHistoryId;
+    }
   } catch (error) {
     const transient = error instanceof GoogleTransientError;
     await saveProgress(db, ctx, integrationId, cursors, {
@@ -533,29 +637,23 @@ export async function syncGoogleDrive(
   let tombstoned = 0;
   let rejected = 0;
 
-  /** Land one file: live files are validated; removals are tombstoned by id. */
-  const land = async (
-    fileId: string,
-    file: RawDriveFile | null,
-    removed: boolean,
-  ): Promise<void> => {
+  /**
+   * Reduce one Drive object to a record to land, tracking fetched/rejected
+   * counts as it goes. The actual write happens once, after every object from
+   * this run has been staged — see landRecords.
+   */
+  const toLand: RecordToLand[] = [];
+  const stage = (fileId: string, file: RawDriveFile | null, removed: boolean): void => {
     fetched += 1;
     if (removed) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        'file',
-        fileId,
-        file ?? { id: fileId, removed: true },
-        true,
-        now,
-      );
-      if (changed) {
-        written += 1;
-        tombstoned += 1;
-      }
+      // Drive does not resend a trashed file's metadata, so a removal is
+      // landed by id alone.
+      toLand.push({
+        resourceType: 'file',
+        externalId: fileId,
+        payload: file ?? { id: fileId, removed: true },
+        cancelled: true,
+      });
       return;
     }
 
@@ -564,8 +662,7 @@ export async function syncGoogleDrive(
     for (const failure of batch.rejected) deps.onRejected?.('drive', failure);
 
     for (const valid of batch.valid) {
-      const changed = await landRecord(db, ctx, connection.id, integrationId, 'file', valid.id, valid, false, now);
-      if (changed) written += 1;
+      toLand.push({ resourceType: 'file', externalId: valid.id, payload: valid, cancelled: false });
     }
   };
 
@@ -585,7 +682,7 @@ export async function syncGoogleDrive(
 
       if (result) {
         for (const change of result.changes) {
-          await land(change.fileId, change.file, isDriveRemoval(change));
+          stage(change.fileId, change.file, isDriveRemoval(change));
         }
         if (result.nextPageToken) cursors[DRIVE_CURSOR_KEY] = result.nextPageToken;
       }
@@ -599,10 +696,15 @@ export async function syncGoogleDrive(
       const startToken = await getDriveStartPageToken({ accessToken: token.accessToken, ...fetchOpt });
       const files = await listDriveFiles({ accessToken: token.accessToken, ...fetchOpt });
       for (const file of files) {
-        await land(file.id, file, file.trashed === true);
+        stage(file.id, file, file.trashed === true);
       }
       if (startToken) cursors[DRIVE_CURSOR_KEY] = startToken;
     }
+
+    // One write for the whole run — see landRecords.
+    const landed = await landRecords(db, ctx, connection.id, integrationId, toLand, now);
+    written += landed.written;
+    tombstoned += landed.tombstoned;
   } catch (error) {
     const transient = error instanceof GoogleTransientError;
     await saveProgress(db, ctx, integrationId, cursors, {
@@ -621,147 +723,6 @@ export async function syncGoogleDrive(
   });
 
   return { ok: true, fetched, written, tombstoned, rejected };
-}
-
-/**
- * Sync one Microsoft Graph delta resource (Outlook mail or calendar).
- *
- * Both Outlook connectors are the same shape — a delta feed whose cursor is an
- * @odata.deltaLink URL — so they share this and differ only in which lister and
- * resource type they pass. Microsoft rotates the refresh token on nearly every
- * refresh, which the token manager already persists; we just hand it Microsoft's
- * refresher and its own client credentials.
- */
-async function syncGraphResource(
-  db: AppDb,
-  crypto: TokenCrypto,
-  ctx: StartContext,
-  deps: SyncDeps,
-  config: {
-    integrationId: string;
-    resourceType: string;
-    listDelta: (params: {
-      accessToken: string;
-      deltaLink?: string | undefined;
-      fetchImpl?: typeof fetch;
-    }) => Promise<{ items: { id: string }[]; removed: string[]; nextDeltaLink: string | null }>;
-  },
-): Promise<SyncOutcome> {
-  const { integrationId, resourceType } = config;
-  const now = new Date((deps.now ?? Date.now)());
-  const fetchOpt = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
-
-  const connection = await readConnection(db, ctx, integrationId);
-  if (!connection) {
-    return { ok: false, fetched: 0, written: 0, tombstoned: 0, rejected: 0, reason: 'not_connected' };
-  }
-
-  const token = await getValidAccessToken(db, crypto, ctx, integrationId, {
-    ...deps,
-    // Microsoft's grant, refreshed the Microsoft way.
-    refresh: refreshMicrosoftToken,
-  });
-  if (!token.ok) {
-    return { ok: false, fetched: 0, written: 0, tombstoned: 0, rejected: 0, reason: token.reason };
-  }
-
-  await saveProgress(db, ctx, integrationId, connection.cursors, { status: 'syncing' });
-
-  const cursors = { ...connection.cursors };
-  let fetched = 0;
-  let written = 0;
-  let tombstoned = 0;
-  let rejected = 0;
-
-  try {
-    const savedDelta = cursors[GRAPH_CURSOR_KEY];
-
-    let result;
-    try {
-      result = await config.listDelta({ accessToken: token.accessToken, deltaLink: savedDelta, ...fetchOpt });
-    } catch (error) {
-      if (!(error instanceof SyncTokenExpiredError)) throw error;
-      // The deltaLink aged out; drop it and read the current window whole.
-      delete cursors[GRAPH_CURSOR_KEY];
-      result = await config.listDelta({ accessToken: token.accessToken, deltaLink: undefined, ...fetchOpt });
-    }
-
-    // Tombstone the removals: an id and a tombstone are the whole record.
-    for (const id of result.removed) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        resourceType,
-        id,
-        { id, removed: true },
-        true,
-        now,
-      );
-      if (changed) {
-        written += 1;
-        tombstoned += 1;
-      }
-    }
-
-    const batch = validateGraphItems(result.items);
-    rejected += batch.rejected.length;
-    for (const failure of batch.rejected) deps.onRejected?.(resourceType, failure);
-
-    for (const item of batch.valid) {
-      const changed = await landRecord(db, ctx, connection.id, integrationId, resourceType, item.id, item, false, now);
-      if (changed) written += 1;
-    }
-    fetched = result.items.length + result.removed.length;
-
-    if (result.nextDeltaLink) cursors[GRAPH_CURSOR_KEY] = result.nextDeltaLink;
-  } catch (error) {
-    const transient = error instanceof GraphTransientError;
-    await saveProgress(db, ctx, integrationId, cursors, {
-      status: transient ? 'connected' : 'error',
-      errorReason: transient
-        ? null
-        : 'Kloyya could not read this Microsoft account. It will try again; reconnect if this persists.',
-    });
-    return { ok: false, fetched, written, tombstoned, rejected, reason: transient ? 'transient' : 'failed' };
-  }
-
-  await saveProgress(db, ctx, integrationId, cursors, { status: 'connected', errorReason: null, syncedAt: now });
-  return { ok: true, fetched, written, tombstoned, rejected };
-}
-
-/** Outlook mail. */
-export async function syncOutlookMail(
-  db: AppDb,
-  crypto: TokenCrypto,
-  ctx: StartContext,
-  deps: SyncDeps,
-): Promise<SyncOutcome> {
-  return syncGraphResource(db, crypto, ctx, deps, {
-    integrationId: 'outlook',
-    resourceType: 'message',
-    listDelta: (params) => listOutlookMailDelta(params),
-  });
-}
-
-/** Outlook calendar. */
-export async function syncOutlookCalendar(
-  db: AppDb,
-  crypto: TokenCrypto,
-  ctx: StartContext,
-  deps: SyncDeps,
-): Promise<SyncOutcome> {
-  return syncGraphResource(db, crypto, ctx, deps, {
-    integrationId: 'outlook_calendar',
-    resourceType: 'calendar_event',
-    listDelta: (params) =>
-      listOutlookCalendarDelta({
-        ...params,
-        windowDays: FIRST_SYNC_WINDOW_DAYS,
-        ...(deps.now ? { now: deps.now } : {}),
-      }),
-  });
 }
 
 /**
@@ -828,42 +789,35 @@ export async function syncNotion(
     const removals = page.items.filter(isNotionRemoval);
     const live = page.items.filter((item) => !isNotionRemoval(item));
 
-    for (const item of removals) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        resourceTypeOf(item),
-        item.id,
-        item,
-        true,
-        now,
-      );
-      if (changed) {
-        written += 1;
-        tombstoned += 1;
-      }
-    }
-
     const batch = validateNotionItems(live);
     rejected += batch.rejected.length;
     for (const failure of batch.rejected) deps.onRejected?.('notion', failure);
 
-    for (const item of batch.valid) {
-      const changed = await landRecord(
-        db,
-        ctx,
-        connection.id,
-        integrationId,
-        resourceTypeOf(item),
-        item.id,
-        item,
-        false,
-        now,
-      );
-      if (changed) written += 1;
-    }
+    // Removals and live items land together, one write for the whole run — see
+    // landRecords.
+    const landed = await landRecords(
+      db,
+      ctx,
+      connection.id,
+      integrationId,
+      [
+        ...removals.map((item) => ({
+          resourceType: resourceTypeOf(item),
+          externalId: item.id,
+          payload: item,
+          cancelled: true,
+        })),
+        ...batch.valid.map((item) => ({
+          resourceType: resourceTypeOf(item),
+          externalId: item.id,
+          payload: item,
+          cancelled: false,
+        })),
+      ],
+      now,
+    );
+    written += landed.written;
+    tombstoned += landed.tombstoned;
 
     // Advance the high-water mark only if this run saw something newer — an empty
     // sync must not push the mark backward to null and re-read the world next time.
@@ -888,6 +842,146 @@ export async function syncNotion(
       errorReason: transient
         ? null
         : 'Kloyya could not read this Notion workspace. It will try again; reconnect if this persists.',
+    });
+    return { ok: false, fetched, written, tombstoned, rejected, reason: transient ? 'transient' : 'failed' };
+  }
+
+  await saveProgress(db, ctx, integrationId, cursors, {
+    status: 'connected',
+    errorReason: null,
+    syncedAt: now,
+  });
+
+  return { ok: true, fetched, written, tombstoned, rejected };
+}
+
+/** The high-water mark for Slack: the newest message `ts` seen across every conversation, last run. */
+const SLACK_CURSOR_KEY = 'slack:oldest';
+
+/**
+ * Sync a workspace's Slack.
+ *
+ * Like Notion, there is no refresh (the bot token doesn't expire) and no
+ * changes feed — but unlike Notion's single search endpoint, Slack's history
+ * is one call PER conversation, the same N+1 shape Gmail has. `fetchWithBudget`
+ * is reused for exactly that reason: several conversations read in parallel,
+ * bounded by the same wall-clock deadline every other connector respects.
+ *
+ * A conversation can itself have more history than one page; the inner loop
+ * pages through a single conversation's messages and checks the deadline on
+ * every page, not just between conversations — otherwise one very active
+ * channel could consume the entire budget before `fetchWithBudget` ever gets a
+ * chance to notice time is up.
+ */
+export async function syncSlack(
+  db: AppDb,
+  crypto: TokenCrypto,
+  ctx: StartContext,
+  deps: SyncDeps,
+): Promise<SyncOutcome> {
+  const integrationId = 'slack';
+  const now = new Date((deps.now ?? Date.now)());
+  const fetchOpt = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
+  const deadline = deadlineFrom(deps);
+
+  const connection = await readConnection(db, ctx, integrationId);
+  if (!connection) {
+    return { ok: false, fetched: 0, written: 0, tombstoned: 0, rejected: 0, reason: 'not_connected' };
+  }
+
+  const token = await getStaticAccessToken(db, crypto, ctx, integrationId);
+  if (!token.ok) {
+    return { ok: false, fetched: 0, written: 0, tombstoned: 0, rejected: 0, reason: token.reason };
+  }
+
+  await saveProgress(db, ctx, integrationId, connection.cursors, { status: 'syncing' });
+
+  const cursors = { ...connection.cursors };
+  let fetched = 0;
+  let written = 0;
+  let tombstoned = 0;
+  let rejected = 0;
+
+  try {
+    const since = cursors[SLACK_CURSOR_KEY];
+    // Slack's `oldest` is seconds-since-epoch as a string; a first sync reaches
+    // back the same window every other first sync does.
+    const oldest = since ?? String(Math.floor(now.getTime() / 1000) - FIRST_SYNC_WINDOW_DAYS * 24 * 60 * 60);
+
+    const conversations = await listSlackConversations({ accessToken: token.accessToken, ...fetchOpt });
+
+    let newWatermark = since ? Number(since) : 0;
+    let anyChannelTruncated = false;
+    const toLand: RecordToLand[] = [];
+
+    const { truncated } = await fetchWithBudget(conversations, deadline, async (conversation) => {
+      let cursor: string | undefined;
+      for (;;) {
+        if (Date.now() >= deadline) {
+          anyChannelTruncated = true;
+          break;
+        }
+        const page = await listSlackChannelHistory({
+          accessToken: token.accessToken,
+          channelId: conversation.id,
+          oldest,
+          ...(cursor ? { cursor } : {}),
+          ...fetchOpt,
+        });
+        fetched += page.messages.length;
+
+        const batch = validateSlackMessages(page.messages);
+        rejected += batch.rejected.length;
+        for (const failure of batch.rejected) deps.onRejected?.(conversation.id, failure);
+
+        for (const message of batch.valid) {
+          const ts = Number(message.ts);
+          if (Number.isFinite(ts) && ts > newWatermark) newWatermark = ts;
+          // A channel-join, rename, etc. is Slack bookkeeping, not something a
+          // chief of staff needs to read — skipped here, not in validation,
+          // because it IS a storable message, just not one worth storing.
+          if (message.subtype) continue;
+          toLand.push({
+            resourceType: 'slack_message',
+            // ts alone repeats across conversations; the composite is the real key.
+            externalId: `${conversation.id}:${message.ts}`,
+            payload: { ...message, channelId: conversation.id, channelName: conversation.name ?? null },
+            cancelled: false,
+          });
+        }
+
+        if (!page.hasMore || !page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      return null;
+    });
+
+    const landed = await landRecords(db, ctx, connection.id, integrationId, toLand, now);
+    written += landed.written;
+    tombstoned += landed.tombstoned;
+
+    // Advance the mark only on a fully-completed run, same reasoning as every
+    // other connector: a truncated run must re-read the gap next time, not
+    // skip it because the mark moved past messages we never actually reached.
+    if (!truncated && !anyChannelTruncated && newWatermark > 0) {
+      cursors[SLACK_CURSOR_KEY] = String(newWatermark);
+    }
+  } catch (error) {
+    if (error instanceof SlackUnauthorizedError) {
+      await markRevoked(
+        db,
+        ctx,
+        integrationId,
+        'Slack no longer accepts this connection — the app may have been removed from the workspace. Reconnect to resume syncing.',
+      );
+      return { ok: false, fetched, written, tombstoned, rejected, reason: 'revoked' };
+    }
+    const transient = error instanceof SlackTransientError;
+    await saveProgress(db, ctx, integrationId, cursors, {
+      status: transient ? 'connected' : 'error',
+      errorReason: transient
+        ? null
+        : 'Kloyya could not read this Slack workspace. It will try again; reconnect if this persists.',
     });
     return { ok: false, fetched, written, tombstoned, rejected, reason: transient ? 'transient' : 'failed' };
   }

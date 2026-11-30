@@ -140,6 +140,17 @@ export const notificationLevel = pgEnum('notification_level', [
   'critical_only',
 ]);
 
+/** Mirrors NOTIFICATION_CATEGORIES in packages/core/src/domain.ts. */
+export const notificationCategory = pgEnum('notification_category', [
+  'ai',
+  'important',
+  'mentions',
+  'meetings',
+  'tasks',
+  'projects',
+  'system',
+]);
+
 export const goal = pgEnum('goal', [
   'reduce_meeting_load',
   'stay_on_top_of_email',
@@ -356,6 +367,7 @@ export const connections = pgTable(
     syncCursors: jsonb('sync_cursors').notNull().default(sql`'{}'::jsonb`),
     /** Human-readable, shown with a Reconnect action. Present only on 'error'. */
     errorReason: text('error_reason'),
+    composioConnectedAccountId: text('composio_connected_account_id'),
     ...audit,
   },
   (t) => [
@@ -456,6 +468,145 @@ export const askUsage = pgTable(
 ).enableRLS();
 
 /**
+ * The generated morning briefing, one row per workspace per day.
+ *
+ * Cached rather than regenerated because a briefing costs a model call: without
+ * this, every dashboard load paid a few seconds of latency and real money to
+ * re-derive the same three sentences from the same records. Keyed by
+ * (workspace, day) so a second visit on the same morning is a plain row read.
+ *
+ * `evidenceCount` is stored alongside the prose because it is what `confidence`
+ * was computed from — keeping it means a briefing can be explained after the
+ * fact ("written from 12 items across 3 tools") rather than presenting a number
+ * nobody can account for.
+ */
+export const briefings = pgTable(
+  'briefings',
+  {
+    organizationId: uuid('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** The UTC calendar day this briefing covers. */
+    day: date('day').notNull(),
+    kind: text('kind').notNull().default('morning'),
+    headline: text('headline').notNull(),
+    narrative: text('narrative').notNull(),
+    confidence: integer('confidence').notNull(),
+    /** How many landed records it was written from. */
+    evidenceCount: integer('evidence_count').notNull().default(0),
+    generatedAt: timestamp('generated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.day] }),
+    index('briefings_organization_id_idx').on(t.organizationId),
+  ],
+).enableRLS();
+
+/**
+ * Pre-meeting briefings — "walk into meetings prepared" (packages/core's
+ * `MeetingBriefing`), generated once per meeting and cached, same reasoning
+ * as `briefings` above: two page loads must produce one account of a
+ * meeting, not two differently-worded ones from two model calls.
+ *
+ * `meetingId` is the calendar event's own external id (see
+ * server/meetings/service.ts — a "meeting" is a shaped `sync_records` row,
+ * not its own entity), so it is text, not a uuid.
+ */
+export const meetingBriefings = pgTable(
+  'meeting_briefings',
+  {
+    organizationId: uuid('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    meetingId: text('meeting_id').notNull(),
+    headline: text('headline').notNull(),
+    objective: text('objective').notNull(),
+    talkingPoints: text('talking_points').array().notNull().default(sql`'{}'::text[]`),
+    risks: text('risks').array().notNull().default(sql`'{}'::text[]`),
+    confidence: integer('confidence').notNull(),
+    /** Serialized `NonEmpty<Evidence>` — structured, so kept as jsonb rather than parallel arrays. */
+    evidence: jsonb('evidence').notNull(),
+    generatedAt: timestamp('generated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.meetingId] }),
+    index('meeting_briefings_organization_id_idx').on(t.organizationId),
+  ],
+).enableRLS();
+
+/**
+ * In-app notifications — workspace-wide, not per-user, matching
+ * apps/web/types/domain.ts's `AppNotification` (no `userId` field). Ranked by
+ * `decisionScore`, not `createdAt`, per KDSE: a Critical alert from an hour ago
+ * outranks a routine one from a minute ago.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: uuid('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    category: notificationCategory('category').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    href: text('href'),
+    decisionScore: integer('decision_score').notNull().default(0),
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('notifications_workspace_id_idx').on(t.workspaceId),
+    index('notifications_organization_id_idx').on(t.organizationId),
+  ],
+).enableRLS();
+
+/**
+ * A browser's Web Push subscription for one user. Per-user (unlike
+ * `notifications` above) — a push has to land on a specific person's device,
+ * not a shared workspace feed. `endpoint` is unique: resubscribing the same
+ * browser updates its keys rather than accumulating duplicate rows.
+ *
+ * Per KDSE (see lib/decision-score.ts `isAllowedOnChannel`), only a Critical
+ * (90-100) decision score may trigger a push — that policy is enforced where
+ * a push is sent, not here; this table only stores where to send it.
+ */
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: uuid('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('push_subscriptions_endpoint_idx').on(t.endpoint),
+    index('push_subscriptions_user_id_idx').on(t.userId),
+    index('push_subscriptions_workspace_id_idx').on(t.workspaceId),
+  ],
+).enableRLS();
+
+/**
  * API rate-limit buckets — a blunt abuse guard, not tenant data.
  *
  * A fixed-window counter: one row per (subject, window-start), incremented on
@@ -544,6 +695,16 @@ export const documents = pgTable(
     /** The searchable text pulled out of the file. Empty until/unless extracted. */
     extractedText: text('extracted_text').notNull().default(''),
     status: documentStatus('status').notNull().default('processing'),
+    /**
+     * Cached AI summary for the Knowledge feature (server/knowledge/service.ts).
+     * Generated once per document, not on every read — the same reasoning as
+     * `briefings`: an AI-written summary that reworded itself on every refresh
+     * would be harder to trust than a stable one, and costs a real model call
+     * to boot. Null until a provider is configured and generation succeeds.
+     */
+    aiSummary: text('ai_summary'),
+    aiSummaryConfidence: integer('ai_summary_confidence'),
+    aiSummarizedAt: timestamp('ai_summarized_at', { withTimezone: true }),
     ...audit,
   },
   (t) => [
@@ -784,4 +945,118 @@ export const membershipsRelations = relations(memberships, ({ one }) => ({
 
 export const userPreferencesRelations = relations(userPreferences, ({ one }) => ({
   user: one(users, { fields: [userPreferences.userId], references: [users.id] }),
+}));
+// ============================================================================
+// KNOWLEDGE GRAPH & MEMORY (Étape 1 : Intelligence Organisationnelle)
+// ============================================================================
+
+export const graphNodeTypeEnum = pgEnum('graph_node_type', [
+  'person', 'project', 'document', 'meeting', 'decision', 'task', 'conversation', 'tool', 'knowledge',
+]);
+
+export const graphEdgeTypeEnum = pgEnum('graph_edge_type', [
+  'WORKS_ON', 'OWNS', 'ASSIGNED_TO', 'DEPENDS_ON', 'PARTICIPATES_IN',
+  'MENTIONS', 'AUTHORED', 'REVIEWED', 'RELATES_TO', 'REFERENCES',
+  'SUPERSEDES', 'SUPPORTS', 'REPORTS_TO', 'COLLABORATES_WITH', 'MEMBER_OF',
+]);
+
+export const memoryLayerEnum = pgEnum('memory_layer', [
+  'short_term', 'working', 'session', 'long_term', 'organizational',
+  'knowledge', 'decision', 'conversational', 'user',
+]);
+
+export const graphNodes = pgTable(
+  'graph_nodes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    type: graphNodeTypeEnum('type').notNull(),
+    externalId: text('external_id'),
+    externalProvider: text('external_provider'),
+    name: text('name').notNull(),
+    metadata: jsonb('metadata').default('{}').notNull(),
+    content: text('content'),
+    embedding: text('embedding'), // Sera converti en vector(1536) via migration SQL
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('graph_nodes_workspace_type_idx').on(t.workspaceId, t.type),
+    uniqueIndex('graph_nodes_external_id_idx').on(t.workspaceId, t.externalProvider, t.externalId),
+    index('graph_nodes_tenant_idx').on(t.organizationId, t.workspaceId),
+  ]
+).enableRLS();
+
+export const graphEdges = pgTable(
+  'graph_edges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    sourceId: uuid('source_id').notNull(),
+    targetId: uuid('target_id').notNull(),
+    type: graphEdgeTypeEnum('type').notNull(),
+    weight: integer('weight').default(1).notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }),
+    metadata: jsonb('metadata').default('{}').notNull(),
+    sourceProvider: text('source_provider'),
+    sourceEventId: text('source_event_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('graph_edges_source_idx').on(t.sourceId, t.type),
+    index('graph_edges_target_idx').on(t.targetId, t.type),
+    uniqueIndex('graph_edges_edge_idx').on(t.workspaceId, t.sourceId, t.targetId, t.type),
+    index('graph_edges_tenant_idx').on(t.organizationId, t.workspaceId),
+  ]
+).enableRLS();
+
+export const memories = pgTable(
+  'memories',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    layer: memoryLayerEnum('layer').notNull(),
+    title: text('title').notNull(),
+    content: text('content').notNull(),
+    metadata: jsonb('metadata').default('{}').notNull(),
+    embedding: text('embedding'),
+    importance: integer('importance').default(50).notNull(),
+    accessCount: integer('access_count').default(0).notNull(),
+    validFrom: timestamp('valid_from', { withTimezone: true }).defaultNow(),
+    validUntil: timestamp('valid_until', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('memories_user_layer_idx').on(t.userId, t.layer),
+    index('memories_org_layer_idx').on(t.organizationId, t.layer),
+    index('memories_tenant_idx').on(t.organizationId, t.workspaceId),
+  ]
+).enableRLS();
+
+export const graphNodesRelations = relations(graphNodes, ({ one, many }) => ({
+  organization: one(organizations, { fields: [graphNodes.organizationId], references: [organizations.id] }),
+  workspace: one(workspaces, { fields: [graphNodes.workspaceId], references: [workspaces.id] }),
+  outgoingEdges: many(graphEdges),
+}));
+
+export const graphEdgesRelations = relations(graphEdges, ({ one }) => ({
+  organization: one(organizations, { fields: [graphEdges.organizationId], references: [organizations.id] }),
+  workspace: one(workspaces, { fields: [graphEdges.workspaceId], references: [workspaces.id] }),
+  source: one(graphNodes, { fields: [graphEdges.sourceId], references: [graphNodes.id], relationName: 'sourceEdges' }),
+  target: one(graphNodes, { fields: [graphEdges.targetId], references: [graphNodes.id], relationName: 'targetEdges' }),
+}));
+
+export const memoriesRelations = relations(memories, ({ one }) => ({
+  organization: one(organizations, { fields: [memories.organizationId], references: [organizations.id] }),
+  workspace: one(workspaces, { fields: [memories.workspaceId], references: [workspaces.id] }),
+  user: one(users, { fields: [memories.userId], references: [users.id] }),
 }));
