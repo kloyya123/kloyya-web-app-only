@@ -63,7 +63,13 @@ The sync pipeline validates provider data before landing it and records removals
 
 A sync route is an HTTP-triggered execution path. Do not assume that a durable background queue, recurring scheduler, or autonomous daily sync worker exists unless a corresponding implementation is added and verified.
 
-## 5. Ask and retrieval
+## 5. Authorization and connection lifecycle
+
+API handlers that mutate workspace data must enforce permissions on the server through `assertPermission`. The task create, update, and delete endpoints require the centralized `task:manage` permission. Read-only roles (guest, contractor, auditor, and support) and machine roles without task-management authority cannot mutate tasks. UI visibility is not an authorization boundary.
+
+Integration lifecycle states are enforced by the token access layer, not only by the UI or sync route. Both refreshable OAuth tokens and static provider tokens are refused when the stored connection state is `paused`. A direct sync request therefore cannot bypass a paused connection. A sync already in progress when the user pauses an integration may finish its in-flight provider request; pause prevents subsequent sync runs.
+
+## 6. Ask and retrieval
 
 The current Ask path:
 
