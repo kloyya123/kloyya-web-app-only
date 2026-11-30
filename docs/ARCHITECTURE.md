@@ -83,7 +83,7 @@ The current retrieval implementation uses PostgreSQL full-text search (`plainto_
 
 The AI provider adapter supports OpenAI and Anthropic configurations. Missing provider credentials should be represented as a not-configured state rather than silently implying that AI is available.
 
-## 6. Documents
+## 7. Documents
 
 Uploaded documents are stored in a private Supabase Storage bucket. The application extracts text and makes it available to the Ask retrieval path. Upload limits and the direct-to-Storage path are documented in [DEPLOY.md](../DEPLOY.md).
 
