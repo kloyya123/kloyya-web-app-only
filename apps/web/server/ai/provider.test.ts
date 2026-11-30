@@ -307,7 +307,7 @@ describe('Hugging Face provider', () => {
  * settings that make it safe, because both look removable to a passing reader.
  */
 describe('Perplexity provider', () => {
-  it('always disables search, so the answer cannot smuggle in the open web', async () => {
+  it('uses the Agent API without enabling web search by default', async () => {
     let seenUrl = '';
     let seenBody: Record<string, unknown> = {};
     const provider = resolveAiProvider(only('perplexity'))!;
@@ -315,32 +315,46 @@ describe('Perplexity provider', () => {
     const { text } = await provider.complete({
       system: 'You are Kloyya.',
       messages: [{ role: 'user', content: 'Hi' }],
-      fetchImpl: capture({ choices: [{ message: { content: 'Hello.' } }] }, 200, (url, init) => {
+      fetchImpl: capture({ output_text: 'Hello.' }, 200, (url, init) => {
         seenUrl = url;
         seenBody = JSON.parse(String(init?.body));
       }),
     });
 
     expect(text).toBe('Hello.');
-    expect(seenUrl).toContain('api.perplexity.ai');
-    // Verified against the live API: without this, Sonar searches anyway and
-    // footnotes the result, citing pages the user's citation list never saw.
-    expect(seenBody['disable_search']).toBe(true);
-    expect((seenBody['messages'] as { role: string }[])[0]).toMatchObject({ role: 'system' });
+    expect(seenUrl).toContain('/v1/agent');
+    expect(seenBody['input']).toContain('SYSTEM INSTRUCTIONS:');
+    expect(seenBody['tools']).toBeUndefined();
   });
 
-  it('strips footnote markers out of the answer', async () => {
+  it('extracts text from Agent API output blocks and strips footnote markers', async () => {
     const provider = resolveAiProvider(only('perplexity'))!;
 
     const { text } = await provider.complete({
       system: 's',
       messages: [{ role: 'user', content: 'q' }],
       fetchImpl: capture({
-        choices: [{ message: { content: 'Dana owns the migration [1][3]. Ask her [7].' } }],
+        output: [{ content: [{ type: 'output_text', text: 'Dana owns the migration [1][3]. Ask her [7].' }] }],
       }),
     });
 
     expect(text).toBe('Dana owns the migration. Ask her.');
+  });
+
+  it('does not enable web search unless explicitly requested', async () => {
+    let seenBody: Record<string, unknown> = {};
+    const provider = resolveAiProvider(only('perplexity'))!;
+
+    await provider.complete({
+      system: 's',
+      messages: [{ role: 'user', content: 'q' }],
+      allowWebSearch: true,
+      fetchImpl: capture({ output_text: 'ok' }, 200, (_url, init) => {
+        seenBody = JSON.parse(String(init?.body));
+      }),
+    });
+
+    expect(seenBody['tools']).toEqual([{ type: 'web_search' }]);
   });
 
   it('maps a non-2xx to a transient AiError without echoing the body', async () => {
