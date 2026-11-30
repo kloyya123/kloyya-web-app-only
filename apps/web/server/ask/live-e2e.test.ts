@@ -74,8 +74,8 @@ describe.skipIf(!RUN)('Ask Kloyya, live against real providers', () => {
     expect(outcome.ok, `ask failed: ${JSON.stringify(outcome)}`).toBe(true);
     if (!outcome.ok) return;
 
-    console.log('\\n--- ANSWER ---\\n' + outcome.result.answer);
-    console.log('\\n--- CITATIONS ---');
+    console.log('\n--- ANSWER ---\n' + outcome.result.answer);
+    console.log('\n--- CITATIONS ---');
     for (const citation of outcome.result.citations) {
       console.log(`  ${citation.source} — ${citation.label} (freshness: ${citation.freshness})`);
     }
@@ -87,7 +87,7 @@ describe.skipIf(!RUN)('Ask Kloyya, live against real providers', () => {
     for (const citation of outcome.result.citations) {
       expect(citation.label.length).toBeGreaterThan(0);
       expect(citation.source.length).toBeGreaterThan(0);
-      expect(citation.freshness).toMatch(/^\\d{4}-\\d{2}-\\d{2}T/);
+      expect(citation.freshness).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     }
   }, 90_000);
 });
