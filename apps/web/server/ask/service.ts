@@ -1,6 +1,8 @@
 import { and, desc, eq, gte, or, sql } from 'drizzle-orm';
+import type { AppDb } from '@kloyya/db/client';
 import { connections, graphNodes, memories, syncRecords } from '@kloyya/db/schema';
 import type { AiProvider } from '@server/ai/provider';
+import type { StartContext } from '@server/tenant';
 import { stripFootnoteMarkers } from '@server/ai/provider';
 
 const MAX_RECORDS = 24;
@@ -86,7 +88,7 @@ export async function ask(
       .from(connections)
       .where(
         and(
-          eq(connections.workspaceId, start.activeWorkspaceId),
+          eq(connections.workspaceId, start.workspaceId),
           eq(connections.organizationId, start.organizationId),
         ),
       );
@@ -150,7 +152,7 @@ export async function ask(
         .limit(MAX_RECORDS);
     }
 
-    const syncEvidence = records.map((record: any) => {
+    const syncEvidence = records.map((record) => {
       const raw = payloadText(record.payload);
       return {
         source: record.integrationId,
@@ -199,7 +201,7 @@ export async function ask(
 
     const evidenceText = [
       ...syncEvidence.map(
-        (item: any) =>
+        (item) =>
           `[CONNECTED:${item.source}/${item.type}] ${item.content}`,
       ),
       ...internalMemories.map(
