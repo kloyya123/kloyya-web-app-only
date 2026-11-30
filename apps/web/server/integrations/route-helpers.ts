@@ -51,6 +51,14 @@ export function syncFailureToApiError(outcome: SyncOutcome, id: string): ApiErro
         description: 'The connection is fine; the provider is rate-limiting or briefly unavailable.',
         suggestedResolution: 'Try again in a few minutes — nothing needs fixing.',
       });
+    case 'paused':
+      return new ApiError({
+        httpStatus: API_STATUS.Conflict,
+        errorCode: 'integration_paused',
+        message: 'That integration is paused.',
+        description: `${id} is paused and will not sync.`,
+        suggestedResolution: 'Resume the integration before syncing again.',
+      });
     case 'not_connected':
       return new ApiError({
         httpStatus: API_STATUS.Conflict,
