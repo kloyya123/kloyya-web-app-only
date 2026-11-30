@@ -37,7 +37,7 @@ export interface RefreshDeps {
 
 export type AccessTokenResult =
   | { ok: true; accessToken: string; fetchImpl?: typeof fetch }
-  | { ok: false; reason: 'not_connected' | 'revoked' | 'refresh_failed' };
+  | { ok: false; reason: 'not_connected' | 'paused' | 'revoked' | 'refresh_failed' };
 
 /**
  * The access token to call Google with, refreshing it if needed.
@@ -77,6 +77,7 @@ export async function getValidAccessToken(
 
   const row = rows[0];
   if (!row) return { ok: false, reason: 'not_connected' };
+  if (row.status === 'paused') return { ok: false, reason: 'paused' };
 
   // Composio-managed: Composio holds and refreshes the real provider token.
   // Kloyya only needs the connected_account id to route calls through its
@@ -160,11 +161,12 @@ export async function getStaticAccessToken(
   integrationId: string,
 ): Promise<
   | { ok: true; accessToken: string; fetchImpl?: typeof fetch }
-  | { ok: false; reason: 'not_connected' }
+  | { ok: false; reason: 'not_connected' | 'paused' }
 > {
   const rows = await withTenantScope(db, ctx.organizationId, async (tx) =>
     tx
       .select({
+        status: connections.status,
         accessTokenEnc: connections.accessTokenEnc,
         composioConnectedAccountId: connections.composioConnectedAccountId,
       })
@@ -180,6 +182,7 @@ export async function getStaticAccessToken(
 
   const row = rows[0];
   if (!row) return { ok: false, reason: 'not_connected' };
+  if (row.status === 'paused') return { ok: false, reason: 'paused' };
 
   if (row.composioConnectedAccountId) {
     return {
