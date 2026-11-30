@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { PRIORITY_LEVELS, TASK_STATUSES } from '@kloyya/core';
 import { kasRoute } from '@server/http/handler';
+import { assertPermission } from '@server/auth/permission';
 import { ok } from '@server/http/envelope';
 import { errors } from '@server/http/errors';
 import { TASK_SORT_FIELDS, createTask, listTasks } from '@server/tasks/service';
@@ -59,6 +60,7 @@ export const GET = kasRoute('verified', async (req, ctx) => {
 });
 
 export const POST = kasRoute('verified', async (req, ctx) => {
+  await assertPermission(ctx.db, ctx.identity.id, 'task:manage');
   const body = createBody.parse(await req.json());
   const start = await resolveStartContext(ctx.db, ctx.identity.id);
   if (!start) throw errors.notFound('User profile');

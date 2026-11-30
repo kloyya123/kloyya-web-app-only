@@ -146,7 +146,7 @@ export interface SyncOutcome {
    * works.
    */
   rejected: number;
-  reason?: 'not_connected' | 'revoked' | 'refresh_failed' | 'transient' | 'failed';
+  reason?: 'not_connected' | 'paused' | 'revoked' | 'refresh_failed' | 'transient' | 'failed';
 }
 
 export interface SyncDeps {

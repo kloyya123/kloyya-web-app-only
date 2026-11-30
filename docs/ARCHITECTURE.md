@@ -63,7 +63,13 @@ The sync pipeline validates provider data before landing it and records removals
 
 A sync route is an HTTP-triggered execution path. Do not assume that a durable background queue, recurring scheduler, or autonomous daily sync worker exists unless a corresponding implementation is added and verified.
 
-## 5. Ask and retrieval
+## 5. Authorization and connection lifecycle
+
+API handlers that mutate workspace data must enforce permissions on the server through `assertPermission`. The task create, update, and delete endpoints require the centralized `task:manage` permission. Read-only roles (guest, contractor, auditor, and support) and machine roles without task-management authority cannot mutate tasks. UI visibility is not an authorization boundary.
+
+Integration lifecycle states are enforced by the token access layer, not only by the UI or sync route. Both refreshable OAuth tokens and static provider tokens are refused when the stored connection state is `paused`. A direct sync request therefore cannot bypass a paused connection. A sync already in progress when the user pauses an integration may finish its in-flight provider request; pause prevents subsequent sync runs.
+
+## 6. Ask and retrieval
 
 The current Ask path:
 
@@ -77,17 +83,17 @@ The current retrieval implementation uses PostgreSQL full-text search (`plainto_
 
 The AI provider adapter supports OpenAI and Anthropic configurations. Missing provider credentials should be represented as a not-configured state rather than silently implying that AI is available.
 
-## 6. Documents
+## 7. Documents
 
 Uploaded documents are stored in a private Supabase Storage bucket. The application extracts text and makes it available to the Ask retrieval path. Upload limits and the direct-to-Storage path are documented in [DEPLOY.md](../DEPLOY.md).
 
-## 7. Mock and real services
+## 8. Mock and real services
 
 `NEXT_PUBLIC_USE_REAL_API=true` switches only services with HTTP implementations to the real backend. The service registry currently leaves several areas on mock implementations.
 
 This is intentional incremental migration behavior, but it must remain visible in product documentation. See [Product status](PRODUCT_STATUS.md) for the current service-by-service boundary.
 
-## 8. Important gaps and architectural direction
+## 9. Important gaps and architectural direction
 
 The current architecture is a foundation, not the final proactive assistant architecture. Major capabilities still to be built include:
 
