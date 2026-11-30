@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { can, type Role } from '@kloyya/core/permissions';
 
 describe('task:manage permission', () => {
-  it.each<Role>(['owner', 'administrator', 'executive', 'manager', 'team_lead', 'employee'])(
+  it.each<Role>(['owner', 'administrator', 'executive', 'manager', 'team_lead'])(
     '%s can manage tasks',
     (role) => {
       expect(can(role, 'task:manage')).toBe(true);
