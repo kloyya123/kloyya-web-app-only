@@ -35,6 +35,8 @@ export const PERMISSIONS = [
   // Integrations (Phase 8)
   'integration:connect',
   'integration:disconnect',
+  // Tasks
+  'task:manage',
   // Audit (KESM: auditors read the record, they do not change it)
   'audit:read',
 ] as const;
@@ -79,12 +81,13 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'workspace:delete',
     'integration:connect',
     'integration:disconnect',
+    'task:manage',
     'audit:read',
   ],
-  executive: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect', 'audit:read'],
-  manager: [...MEMBER_BASELINE, 'member:invite', 'workspace:create', 'integration:connect'],
-  team_lead: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect'],
-  employee: [...MEMBER_BASELINE, 'integration:connect'],
+  executive: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect', 'task:manage', 'audit:read'],
+  manager: [...MEMBER_BASELINE, 'member:invite', 'workspace:create', 'integration:connect', 'task:manage'],
+  team_lead: [...MEMBER_BASELINE, 'workspace:create', 'integration:connect', 'task:manage'],
+  employee: [...MEMBER_BASELINE, 'integration:connect', 'task:manage'],
   contractor: ['workspace:read', 'member:read'],
   guest: ['workspace:read'],
   auditor: OVERSIGHT,
