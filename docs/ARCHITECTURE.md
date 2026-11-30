@@ -93,7 +93,7 @@ Uploaded documents are stored in a private Supabase Storage bucket. The applicat
 
 This is intentional incremental migration behavior, but it must remain visible in product documentation. See [Product status](PRODUCT_STATUS.md) for the current service-by-service boundary.
 
-## 8. Important gaps and architectural direction
+## 9. Important gaps and architectural direction
 
 The current architecture is a foundation, not the final proactive assistant architecture. Major capabilities still to be built include:
 
