@@ -1,6 +1,7 @@
 import { eq, and } from 'drizzle-orm';
 import { db } from '@kloyya/db';
-import { graphNodes, graphEdges, graphNodeTypeEnum, graphEdgeTypeEnum } from '@kloyya/db/schema';
+import { graphNodes, graphEdges } from '@kloyya/db/schema';
+import type { graphNodeTypeEnum, graphEdgeTypeEnum } from '@kloyya/db/schema';
 import type { UnifiedEvent, UnifiedEventType } from '@kloyya/core';
 
 type GraphNodeType = (typeof graphNodeTypeEnum.enumValues)[number];
