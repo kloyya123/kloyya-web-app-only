@@ -61,10 +61,15 @@ describe('resolveAiProvider', () => {
     expect(
       resolveAiProvider({
         provider: 'openai',
+        openaiApiKey: undefined,
         openaiModel: 'gpt-4o-mini',
+        anthropicApiKey: undefined,
         anthropicModel: 'claude-opus-4-8',
+        perplexityApiKey: undefined,
         perplexityChatModel: 'sonar',
+        nvidiaApiKey: undefined,
         nvidiaModel: 'openai/gpt-oss-120b',
+        huggingfaceApiKey: undefined,
         huggingfaceModel: 'deepseek-ai/DeepSeek-V4-Flash:novita',
       }),
     ).toBeNull();
